@@ -48,6 +48,9 @@ pub fn handle(app: &Arc<App>, request: Request) -> Response {
         ("DELETE", ["api", "tasks", id]) => delete_task_response(app, id),
         ("POST", ["api", "tasks", id, "run"]) => run_task_response(app, id),
         ("POST", ["api", "tasks", id, "toggle"]) => toggle_task_response(app, id),
+        ("POST", ["api", "schedule-preview"]) => schedule_preview_response(&request),
+        ("GET", ["api", "history"]) => Ok(history_response(app)),
+        ("POST", ["api", "history", "clear"]) => history_clear_response(app),
         (_, _) => Err(Response::error(404, "接口不存在")),
     };
     result.unwrap_or_else(|response| response)
@@ -64,7 +67,7 @@ fn status_response(app: &Arc<App>) -> Response {
         .count();
     let mut upcoming: Vec<(String, Value)> = tasks
         .iter()
-        .filter(|task| task.enabled && !task.finished)
+        .filter(|task| task.enabled && !task.finished && !task.max_runs_reached())
         .filter_map(|task| {
             let schedule = task.schedule().ok()?;
             let next = schedule.next_action_at(now, task.last_run_unix, task.finished)?;
@@ -283,12 +286,15 @@ fn tasks_response(app: &Arc<App>) -> Response {
 
 fn task_public(app: &Arc<App>, task: &Task, now: chrono::DateTime<Local>) -> Value {
     let mut value = serde_json::to_value(task).unwrap_or_else(|_| json!({}));
-    let next_run = task
-        .schedule()
-        .ok()
-        .and_then(|schedule| schedule.next_action_at(now, task.last_run_unix, task.finished))
-        .map(|next| next.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default();
+    let next_run = if task.finished || task.max_runs_reached() {
+        None
+    } else {
+        task.schedule()
+            .ok()
+            .and_then(|schedule| schedule.next_action_at(now, task.last_run_unix, task.finished))
+    }
+    .map(|next| next.format("%Y-%m-%d %H:%M").to_string())
+    .unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         object.insert("next_run".to_owned(), json!(next_run));
         object.insert("running".to_owned(), json!(app.is_running(&task.id)));
@@ -301,28 +307,40 @@ fn normalize_task(mut task: Task) -> Task {
     task.schedule_kind = task.schedule_kind.trim().to_ascii_lowercase();
     task.start_at = task.start_at.trim().to_owned();
     task.repeat_unit = task.repeat_unit.trim().to_ascii_lowercase();
+    task.end_at = task.end_at.trim().to_owned();
+    task.missed_policy = task.missed_policy.trim().to_ascii_lowercase();
+    if task.missed_policy.is_empty() {
+        task.missed_policy = "skip".to_owned();
+    }
     if let Ok(schedule) = ScheduleSpec::parse(
         &task.schedule_kind,
         &task.start_at,
         task.repeat_every,
         &task.repeat_unit,
+        &task.end_at,
     ) {
         task.schedule_kind = match schedule.kind {
             ScheduleKind::Once => "once".to_owned(),
             ScheduleKind::Recurring => "recurring".to_owned(),
         };
         task.start_at = schedule.normalized_start();
+        task.end_at = schedule.normalized_end();
         if schedule.is_once() {
             task.repeat_every = 0;
             task.repeat_unit.clear();
+            task.end_at.clear();
+            task.max_runs = 0;
         } else {
             task.repeat_every = schedule.every;
             task.repeat_unit = match schedule.unit {
+                RepeatUnit::Minute => "minute",
+                RepeatUnit::Hour => "hour",
                 RepeatUnit::Day => "day",
                 RepeatUnit::Week => "week",
                 RepeatUnit::Month => "month",
             }
             .to_owned();
+            task.delete_after_run = false;
         }
     }
     task.action = task.action.trim().to_ascii_lowercase();
@@ -373,6 +391,8 @@ fn create_task_response(app: &Arc<App>, request: &Request) -> Result<Response, R
     let mut task = normalize_task(task);
     task.id = new_id("t");
     task.finished = false;
+    task.finished_reason.clear();
+    task.run_count = 0;
     task.last_run_at.clear();
     task.last_run_unix = 0;
     task.last_status.clear();
@@ -394,6 +414,9 @@ fn update_task_response(app: &Arc<App>, id: &str, request: &Request) -> Result<R
     if !app.tasks_snapshot().iter().any(|task| task.id == id) {
         return Err(Response::error(404, "任务不存在"));
     }
+    if app.is_running(id) {
+        return Err(Response::error(409, "任务正在执行"));
+    }
     let task: Task = request.json_body().and_then(|value| {
         serde_json::from_value(value).map_err(|error| Response::error(400, error.to_string()))
     })?;
@@ -407,10 +430,14 @@ fn update_task_response(app: &Arc<App>, id: &str, request: &Request) -> Result<R
         let schedule_changed = current.schedule_kind != task.schedule_kind
             || current.start_at != task.start_at
             || current.repeat_every != task.repeat_every
-            || current.repeat_unit != task.repeat_unit;
+            || current.repeat_unit != task.repeat_unit
+            || current.end_at != task.end_at
+            || current.max_runs != task.max_runs;
         let mut next = task.clone();
         if schedule_changed {
             next.finished = false;
+            next.finished_reason.clear();
+            next.run_count = 0;
             next.last_run_at.clear();
             next.last_run_unix = 0;
             next.last_status.clear();
@@ -418,6 +445,8 @@ fn update_task_response(app: &Arc<App>, id: &str, request: &Request) -> Result<R
             next.last_attempts = 0;
         } else {
             next.finished = current.finished;
+            next.finished_reason = current.finished_reason.clone();
+            next.run_count = current.run_count;
             next.last_run_at = current.last_run_at.clone();
             next.last_run_unix = current.last_run_unix;
             next.last_status = current.last_status.clone();
@@ -455,8 +484,14 @@ fn delete_task_response(app: &Arc<App>, id: &str) -> Result<Response, Response> 
 }
 
 fn run_task_response(app: &Arc<App>, id: &str) -> Result<Response, Response> {
-    if !app.tasks_snapshot().iter().any(|task| task.id == id) {
+    let Some(task) = app.tasks_snapshot().into_iter().find(|task| task.id == id) else {
         return Err(Response::error(404, "任务不存在"));
+    };
+    if task.finished {
+        return Err(Response::error(409, "任务已结束"));
+    }
+    if !task.enabled {
+        return Err(Response::error(409, "任务已停用"));
     }
     if app.is_running(id) {
         return Err(Response::error(409, "任务正在执行"));
@@ -468,6 +503,13 @@ fn run_task_response(app: &Arc<App>, id: &str) -> Result<Response, Response> {
 fn toggle_task_response(app: &Arc<App>, id: &str) -> Result<Response, Response> {
     if !app.tasks_snapshot().iter().any(|task| task.id == id) {
         return Err(Response::error(404, "任务不存在"));
+    }
+    if app
+        .tasks_snapshot()
+        .iter()
+        .any(|task| task.id == id && task.finished)
+    {
+        return Err(Response::error(409, "任务已结束"));
     }
     let mut updated = None;
     app.update_tasks(|tasks| {
@@ -485,6 +527,82 @@ fn toggle_task_response(app: &Arc<App>, id: &str) -> Result<Response, Response> 
         "ok": true,
         "task": task_public(app, &task, Local::now()),
     })))
+}
+
+#[derive(Deserialize)]
+struct SchedulePreviewRequest {
+    #[serde(default)]
+    schedule_kind: String,
+    #[serde(default)]
+    start_at: String,
+    #[serde(default)]
+    repeat_every: u32,
+    #[serde(default)]
+    repeat_unit: String,
+    #[serde(default)]
+    end_at: String,
+    #[serde(default)]
+    max_runs: u32,
+}
+
+fn schedule_preview_response(request: &Request) -> Result<Response, Response> {
+    let payload: SchedulePreviewRequest = request.json_body().and_then(|value| {
+        serde_json::from_value(value).map_err(|error| Response::error(400, error.to_string()))
+    })?;
+    if payload.max_runs > 10_000 {
+        return Err(Response::error(400, "最多运行次数不能超过 10000"));
+    }
+    let schedule = ScheduleSpec::parse(
+        &payload.schedule_kind,
+        &payload.start_at,
+        payload.repeat_every,
+        &payload.repeat_unit,
+        &payload.end_at,
+    )
+    .map_err(|error| Response::error(400, error))?;
+    let now = Local::now();
+    schedule
+        .validate(now)
+        .map_err(|error| Response::error(400, error))?;
+    let mut runs = Vec::new();
+    if let Some(first) = schedule.next_action_at(now, 0, false) {
+        runs.push(first);
+        let limit = if payload.max_runs > 0 {
+            (payload.max_runs as usize).min(3)
+        } else {
+            3
+        };
+        let mut cursor = first;
+        while runs.len() < limit {
+            let Some(next) = schedule.next_after(cursor) else {
+                break;
+            };
+            if next <= cursor {
+                break;
+            }
+            runs.push(next);
+            cursor = next;
+        }
+    }
+    let texts: Vec<String> = runs
+        .iter()
+        .map(|value| value.format("%Y-%m-%d %H:%M").to_string())
+        .collect();
+    Ok(Response::ok(&json!({
+        "ok": true,
+        "next_run": texts.first().cloned().unwrap_or_default(),
+        "next_runs": texts,
+    })))
+}
+
+fn history_response(app: &Arc<App>) -> Response {
+    Response::ok(&json!({"ok": true, "runs": app.history_snapshot()}))
+}
+
+fn history_clear_response(app: &Arc<App>) -> Result<Response, Response> {
+    app.clear_history().map_err(Response::error_internal)?;
+    crate::logging::info("执行记录已清空");
+    Ok(Response::ok(&json!({"ok": true})))
 }
 
 #[cfg(test)]
@@ -525,6 +643,10 @@ mod tests {
             start_at: "2099-01-01T09:00".to_owned(),
             repeat_every: 1,
             repeat_unit: "day".to_owned(),
+            end_at: "2099-02-01T09:00".to_owned(),
+            max_runs: 9,
+            missed_policy: " RUN_ONCE ".to_owned(),
+            delete_after_run: true,
             action: "notify".to_owned(),
             message: " 早安 ".to_owned(),
             device_id: "dji1".to_owned(),
@@ -535,9 +657,38 @@ mod tests {
         assert_eq!(task.schedule_kind, "once");
         assert_eq!(task.repeat_every, 0);
         assert!(task.repeat_unit.is_empty());
+        assert!(task.end_at.is_empty());
+        assert_eq!(task.max_runs, 0);
+        assert_eq!(task.missed_policy, "run_once");
+        assert!(task.delete_after_run);
         assert!(task.device_id.is_empty());
         assert!(task.iccid.is_empty());
         assert!(task.required_state.is_empty());
         assert_eq!(task.message, "早安");
+    }
+
+    #[test]
+    fn a_recurring_task_keeps_new_schedule_options() {
+        let task = normalize_task(Task {
+            name: "循环".to_owned(),
+            schedule_kind: "recurring".to_owned(),
+            start_at: "2099-01-01 09:00".to_owned(),
+            repeat_every: 2,
+            repeat_unit: " HOUR ".to_owned(),
+            end_at: "2099-01-02 18:30".to_owned(),
+            max_runs: 12,
+            missed_policy: String::new(),
+            delete_after_run: true,
+            action: "notify".to_owned(),
+            message: "早安".to_owned(),
+            ..Task::default()
+        });
+        assert_eq!(task.start_at, "2099-01-01T09:00");
+        assert_eq!(task.repeat_every, 2);
+        assert_eq!(task.repeat_unit, "hour");
+        assert_eq!(task.end_at, "2099-01-02T18:30");
+        assert_eq!(task.max_runs, 12);
+        assert_eq!(task.missed_policy, "skip");
+        assert!(!task.delete_after_run);
     }
 }

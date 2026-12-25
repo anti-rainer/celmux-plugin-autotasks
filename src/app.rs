@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use crate::celmux::Client;
 use crate::config::Config;
-use crate::store::{Store, Task};
+use crate::store::{RunRecord, Store, Task};
+
+pub const MAX_HISTORY: usize = 200;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -21,6 +23,7 @@ pub struct Settings {
 #[derive(Default)]
 pub struct State {
     pub tasks: Vec<Task>,
+    pub history: Vec<RunRecord>,
 }
 
 pub struct App {
@@ -35,8 +38,11 @@ pub struct App {
 impl App {
     pub fn new(config: Config, client: Arc<Client>, directory: &Path) -> Self {
         let store = Store::new(directory);
+        let mut history = store.load_history();
+        history.truncate(MAX_HISTORY);
         let state = State {
             tasks: store.load_tasks(),
+            history,
         };
         let settings = Settings {
             port: config.port,
@@ -57,6 +63,42 @@ impl App {
             .lock()
             .map(|state| state.tasks.clone())
             .unwrap_or_default()
+    }
+
+    pub fn history_snapshot(&self) -> Vec<RunRecord> {
+        self.state
+            .lock()
+            .map(|state| state.history.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn record_run(&self, record: RunRecord) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "执行记录状态锁定失败".to_owned())?;
+        let previous = state.history.clone();
+        state.history.insert(0, record);
+        state.history.truncate(MAX_HISTORY);
+        if let Err(error) = self.store.save_history(&state.history) {
+            state.history = previous;
+            return Err(format!("执行记录写入失败: {error}"));
+        }
+        Ok(())
+    }
+
+    pub fn clear_history(&self) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "执行记录状态锁定失败".to_owned())?;
+        let previous = state.history.clone();
+        state.history.clear();
+        if let Err(error) = self.store.save_history(&state.history) {
+            state.history = previous;
+            return Err(format!("执行记录写入失败: {error}"));
+        }
+        Ok(())
     }
 
     pub fn settings(&self) -> Settings {

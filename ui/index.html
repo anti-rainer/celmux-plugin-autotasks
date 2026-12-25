@@ -244,6 +244,14 @@
   }
   .card-message { color: var(--muted-foreground); font-size: 0.75rem; overflow-wrap: anywhere; }
   .card-message.err { color: var(--err-color); }
+  .card-message.warn { color: var(--warn-color); }
+  .card-meta { gap: 0.125rem 0.5rem; }
+  .card-meta > span + span::before {
+    content: '·';
+    margin-right: 0.5rem;
+    color: var(--muted-foreground);
+    opacity: 0.55;
+  }
   .card-meta .mono {
     font-family: var(--font-mono);
     font-size: 0.6875rem;
@@ -276,6 +284,7 @@
   .badge.err { background: var(--err-bg); border-color: var(--err-border); color: var(--err-color); }
   .badge.muted { background: color-mix(in oklab, var(--muted) 55%, transparent); border-color: var(--border); color: var(--muted-foreground); }
   .badge.pending { background: transparent; border-color: var(--border); color: var(--muted-foreground); }
+  .badge.ended { background: color-mix(in oklab, var(--muted) 25%, transparent); border-color: var(--border); color: var(--muted-foreground); }
   .badge.done { background: transparent; border-color: var(--ok-border); color: var(--ok-color); }
 
   .empty {
@@ -321,17 +330,18 @@
     gap: 0.75rem 0.75rem;
   }
   .fields.schedule-top { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.9fr); }
-  .fields.retry { grid-template-columns: 1fr; }
   .field { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
   .field.wide { grid-column: 1 / -1; }
+  .check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; }
   .field.check {
     flex-direction: row;
     align-items: center;
     gap: 0.5rem;
-    grid-column: 1 / -1;
-    padding-top: 0.125rem;
+    grid-column: auto;
   }
   .field.check label { color: var(--foreground); font-size: 0.8125rem; cursor: pointer; }
+  .schedule-preview { margin-top: -0.5rem; }
+  .run-card { padding: 0.875rem; }
   label { color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500; }
   .inline { display: flex; gap: 0.5rem; align-items: stretch; }
   .inline > select, .inline > input { flex: 1 1 auto; min-width: 0; }
@@ -609,6 +619,7 @@
     <div class="topbar">
       <div class="segmented" role="tablist" aria-label="页面">
         <button type="button" class="segment active" data-tab="tasks" role="tab" aria-selected="true">任务</button>
+        <button type="button" class="segment" data-tab="history" role="tab" aria-selected="false">历史</button>
         <button type="button" class="segment" data-tab="settings" role="tab" aria-selected="false">设置</button>
         <button type="button" class="segment" data-tab="logs" role="tab" aria-selected="false">日志</button>
       </div>
@@ -623,6 +634,14 @@
 
     <section id="panel-tasks">
       <div class="list" id="tasks-list"></div>
+    </section>
+
+    <section id="panel-history" hidden>
+      <div class="section-bar">
+        <span class="section-label">最近 200 条</span>
+        <button type="button" class="btn danger sm" id="history-clear">清空</button>
+      </div>
+      <div class="list" id="history-list"></div>
     </section>
 
     <section id="panel-settings" hidden>
@@ -688,10 +707,12 @@
           </div>
         </div>
 
-        <div class="fields" id="schedule-repeat-fields">
+        <div class="fields" id="schedule-recurring-fields">
           <div class="field">
             <label for="schedule-repeat">循环周期</label>
             <select id="schedule-repeat">
+              <option value="minute">每分钟</option>
+              <option value="hour">每小时</option>
               <option value="day">每天</option>
               <option value="week">每周</option>
               <option value="month">每月</option>
@@ -699,11 +720,19 @@
               <option value="custom">自定义</option>
             </select>
           </div>
-          <div class="field" id="schedule-custom-fields">
+          <div class="field">
+            <label for="task-max-runs">最多运行次数</label>
+            <input id="task-max-runs" type="number" inputmode="numeric" min="1" max="10000">
+          </div>
+        </div>
+        <div class="fields" id="schedule-custom-fields">
+          <div class="field wide">
             <label for="schedule-custom-every">自定义间隔</label>
             <div class="inline">
-              <input id="schedule-custom-every" type="number" inputmode="numeric" min="1" max="365" value="1">
+              <input id="schedule-custom-every" type="number" inputmode="numeric" min="1" max="10000" value="1">
               <select id="schedule-custom-unit">
+                <option value="minute">分钟</option>
+                <option value="hour">小时</option>
                 <option value="day">天</option>
                 <option value="week">周</option>
                 <option value="month">月</option>
@@ -711,6 +740,13 @@
             </div>
           </div>
         </div>
+        <div class="fields" id="schedule-end-fields">
+          <div class="field wide">
+            <label for="schedule-end-at">结束时间</label>
+            <input id="schedule-end-at" type="datetime-local" step="60">
+          </div>
+        </div>
+        <div class="note schedule-preview" id="schedule-preview"></div>
 
         <div class="fields" id="task-target-fields">
           <div class="field wide">
@@ -773,7 +809,7 @@
           </div>
         </div>
 
-        <div class="fields retry">
+        <div class="fields">
           <div class="field">
             <label for="task-retries">失败重试</label>
             <select id="task-retries">
@@ -784,15 +820,28 @@
               <option value="custom">自定义</option>
             </select>
           </div>
-          <div class="field" id="task-retries-custom-field" hidden>
+          <div class="field">
+            <label for="task-missed-policy">错过处理</label>
+            <select id="task-missed-policy">
+              <option value="skip">跳过</option>
+              <option value="run_once">补跑一次</option>
+            </select>
+          </div>
+        </div>
+        <div class="fields" id="task-retries-custom-field" hidden>
+          <div class="field wide">
             <label for="task-retries-custom">自定义次数</label>
             <input id="task-retries-custom" type="number" inputmode="numeric" min="0" max="20">
           </div>
         </div>
-        <div class="fields">
+        <div class="check-row">
           <div class="field check">
             <input id="task-enabled" type="checkbox" checked>
             <label for="task-enabled">启用任务</label>
+          </div>
+          <div class="field check" id="task-delete-after-run-field">
+            <input id="task-delete-after-run" type="checkbox" checked>
+            <label for="task-delete-after-run">执行后删除</label>
           </div>
         </div>
       </div>
@@ -887,10 +936,12 @@
 
     const state = {
       tasks: [],
+      history: [],
       catalog: { devices: [], reachable: false },
       editingTask: null,
       modalOpen: false,
       cardFor: '',
+      activeTab: 'tasks',
     };
 
     async function pluginFetch(path, options = {}) {
@@ -924,7 +975,9 @@
       restart: '重启 Celmux',
     };
     const STATE_LABELS = { vowifi: 'VoWiFi', volte: 'VoLTE', station: '基站' };
-    const UNIT_LABELS = { day: '天', week: '周', month: '月' };
+    const UNIT_LABELS = { minute: '分钟', hour: '小时', day: '天', week: '周', month: '月' };
+    const TRIGGER_LABELS = { manual: '手动', scheduled: '定时', catch_up: '补跑', missed: '错过' };
+    const RUN_STATUS_LABELS = { success: '成功', failed: '失败', missed: '已错过' };
     const TASK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
     function emptyMarkup(text, error = false) {
@@ -943,9 +996,10 @@
     }
 
     let confirmResolver = null;
-    function askConfirm(title, text) {
+    function askConfirm(title, text, confirmLabel = '删除') {
       $('confirm-title').textContent = title;
       $('confirm-text').textContent = text;
+      $('confirm-ok').textContent = confirmLabel;
       $('confirm-dialog').hidden = false;
       return new Promise(resolve => { confirmResolver = resolve; });
     }
@@ -971,6 +1025,8 @@
     function repeatText(task) {
       const every = Number(task.repeat_every || 1);
       const unit = task.repeat_unit || 'day';
+      if (every === 1 && unit === 'minute') return '每分钟';
+      if (every === 1 && unit === 'hour') return '每小时';
       if (every === 1 && unit === 'day') return '每天';
       if (every === 1 && unit === 'week') return '每周';
       if (every === 1 && unit === 'month') return '每月';
@@ -980,24 +1036,39 @@
 
     function scheduleText(task) {
       if (task.schedule_kind === 'once') return `一次性 · ${startText(task.start_at)}`;
-      return `${repeatText(task)} · 从 ${startText(task.start_at)}`;
+      let text = `${repeatText(task)} · 从 ${startText(task.start_at)}`;
+      if (task.end_at) text += ` 至 ${startText(task.end_at)}`;
+      if (task.max_runs) text += ` · ${task.run_count || 0}/${task.max_runs} 次`;
+      return text;
+    }
+
+    function finishedText(task) {
+      if (task.finished_reason === 'missed') return '已错过';
+      if (task.finished_reason === 'max_runs' || task.finished_reason === 'expired_end') return '已结束';
+      return task.last_status === 'failed' ? '失败' : '已完成';
     }
 
     function badgeClass(task) {
       if (task.running || task.last_status === 'running') return 'warn';
-      if (task.last_status === 'missed') return 'err';
-      if (!task.enabled && !task.finished) return 'muted';
-      if (task.finished) return task.last_status === 'failed' ? 'err' : 'done';
+      if (task.finished) {
+        if (task.finished_reason === 'missed') return 'warn';
+        if (task.last_status === 'failed') return 'err';
+        if (task.finished_reason === 'max_runs' || task.finished_reason === 'expired_end') return 'ended';
+        if (task.last_status === 'success') return 'done';
+        return 'muted';
+      }
+      if (!task.enabled) return 'muted';
       if (task.last_status === 'failed') return 'err';
+      if (task.last_status === 'missed') return 'warn';
       if (task.last_status === 'success') return 'ok';
       return 'pending';
     }
 
     function statusText(task) {
       if (task.running || task.last_status === 'running') return '执行中';
+      if (task.finished) return finishedText(task);
       if (task.last_status === 'missed') return '已错过';
-      if (!task.enabled && !task.finished) return '已停用';
-      if (task.finished) return task.last_status === 'failed' ? '失败' : '已完成';
+      if (!task.enabled) return '已停用';
       if (task.last_status === 'failed') return `失败 · ${task.last_attempts || 0} 次`;
       if (task.last_status === 'success') return '成功';
       return '待执行';
@@ -1006,7 +1077,9 @@
     function taskMeta(task) {
       const meta = [];
       meta.push(`<span>${esc(scheduleText(task))}</span>`);
-      if (!task.finished) meta.push(`<span>下次 ${esc(task.next_run || '—')}</span>`);
+      if (!task.finished && task.schedule_kind === 'recurring') {
+        meta.push(`<span>下次 ${esc(task.next_run || '—')}</span>`);
+      }
       if (task.action === 'notify' || task.action === 'restart') {
         meta.push(`<span>${esc(ACTION_LABELS[task.action] || task.action)}</span>`);
       } else {
@@ -1017,6 +1090,7 @@
         if (task.action === 'call') meta.push(`<span>${esc(task.duration_seconds || 0)}s</span>`);
       }
       if (task.retries) meta.push(`<span>重试 ${task.retries}</span>`);
+      if (task.schedule_kind === 'once' && task.delete_after_run) meta.push('<span>执行后删除</span>');
       return meta.join('');
     }
 
@@ -1032,18 +1106,18 @@
       }
       list.innerHTML = state.tasks.map(task => {
         const actions = [
-          !task.finished && task.enabled
+          !task.finished && task.enabled && !task.running
             ? `<button type="button" class="btn sm outline" data-task-action="run" data-id="${esc(task.id)}">立即运行</button>`
             : '',
-          `<button type="button" class="btn sm outline" data-task-action="edit" data-id="${esc(task.id)}">编辑</button>`,
+          `<button type="button" class="btn sm outline" data-task-action="edit" data-id="${esc(task.id)}"${task.running ? ' disabled' : ''}>编辑</button>`,
           !task.finished
             ? `<button type="button" class="btn sm outline" data-task-action="toggle" data-id="${esc(task.id)}">${task.enabled ? '停用' : '启用'}</button>`
             : '',
-          `<button type="button" class="btn sm danger" data-task-action="delete" data-id="${esc(task.id)}">删除</button>`,
+          `<button type="button" class="btn sm danger" data-task-action="delete" data-id="${esc(task.id)}"${task.running ? ' disabled' : ''}>删除</button>`,
         ].filter(Boolean).join('');
-        const messageClass = ['failed', 'missed'].includes(task.last_status)
+        const messageClass = task.last_status === 'failed'
           ? 'card-message err'
-          : 'card-message';
+          : task.last_status === 'missed' ? 'card-message warn' : 'card-message';
         return `
         <div class="task-card" data-task-id="${esc(task.id)}">
           <div class="card-head">
@@ -1141,12 +1215,83 @@
       $('logs').textContent = lines.length ? lines.join('\n') : '暂无日志';
     }
 
+    async function loadHistory() {
+      const data = await pluginFetch('/api/history');
+      state.history = data.runs || [];
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const list = $('history-list');
+      if (!state.history.length) {
+        list.innerHTML = emptyMarkup('暂无执行记录');
+        return;
+      }
+      list.innerHTML = state.history.map(run => {
+        const kind = run.status === 'success' ? 'ok'
+          : run.status === 'failed' ? 'err'
+          : run.status === 'missed' ? 'warn' : 'muted';
+        const meta = [];
+        meta.push(`<span>${esc(run.finished_at || run.started_at || '')}</span>`);
+        meta.push(`<span>${esc(ACTION_LABELS[run.action] || run.action || '')}</span>`);
+        meta.push(`<span>${esc(TRIGGER_LABELS[run.trigger] || run.trigger || '')}</span>`);
+        if (run.attempts > 1) meta.push(`<span>尝试 ${run.attempts} 次</span>`);
+        if (run.duration_ms) meta.push(`<span>${(run.duration_ms / 1000).toFixed(1)}s</span>`);
+        if (run.auto_deleted) meta.push('<span>已删除</span>');
+        const messageClass = run.status === 'failed'
+          ? 'card-message err'
+          : run.status === 'missed' ? 'card-message warn' : 'card-message';
+        return `
+        <div class="task-card run-card">
+          <div class="card-head">
+            <div class="card-main">
+              <div class="card-title-row">
+                <span class="card-title">${esc(run.name || run.task_id || '未命名')}</span>
+                <span class="badge ${kind}">${esc(RUN_STATUS_LABELS[run.status] || run.status || '')}</span>
+              </div>
+              <div class="card-meta">${meta.join('')}</div>
+              ${run.message ? `<div class="${messageClass}">${esc(run.message)}</div>` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+      }).join('');
+    }
+
     function syncScheduleFields() {
       const recurring = $('schedule-kind').value === 'recurring';
       const custom = $('schedule-repeat').value === 'custom';
       $('schedule-start-label').textContent = recurring ? '开始时间' : '执行时间';
-      $('schedule-repeat-fields').hidden = !recurring;
+      $('schedule-recurring-fields').hidden = !recurring;
       $('schedule-custom-fields').hidden = !recurring || !custom;
+      $('schedule-end-fields').hidden = !recurring;
+      $('task-delete-after-run-field').hidden = recurring;
+    }
+
+    let previewSeq = 0;
+    async function refreshSchedulePreview() {
+      if ($('task-dialog').hidden) return;
+      const note = $('schedule-preview');
+      if (!$('schedule-start').value) {
+        note.textContent = '';
+        note.className = 'note schedule-preview';
+        return;
+      }
+      const seq = ++previewSeq;
+      const schedule = collectScheduleFields();
+      try {
+        const data = await pluginFetch('/api/schedule-preview', {
+          method: 'POST',
+          body: JSON.stringify(schedule),
+        });
+        if (seq !== previewSeq) return;
+        note.textContent = data.next_run ? `下次执行 ${data.next_run}` : '无后续执行';
+        note.className = 'note schedule-preview';
+      } catch (error) {
+        if (seq !== previewSeq) return;
+        note.textContent = error.message || '时间无效';
+        note.className = 'note schedule-preview err';
+      }
     }
 
     function syncActionFields() {
@@ -1171,19 +1316,51 @@
       }
       const every = Number(task.repeat_every || 1);
       const unit = task.repeat_unit || 'day';
-      if (unit === 'day' && every === 1) $('schedule-repeat').value = 'day';
-      else if (unit === 'week' && every === 1) $('schedule-repeat').value = 'week';
-      else if (unit === 'month' && every === 1) $('schedule-repeat').value = 'month';
-      else if (unit === 'month' && every === 3) $('schedule-repeat').value = 'quarter';
-      else {
+      const presets = { minute: 1, hour: 1, day: 1, week: 1, month: 1 };
+      if (presets[unit] === every) {
+        $('schedule-repeat').value = unit;
+      } else if (unit === 'month' && every === 3) {
+        $('schedule-repeat').value = 'quarter';
+      } else {
         $('schedule-repeat').value = 'custom';
         $('schedule-custom-every').value = String(every);
-        $('schedule-custom-unit').value = ['day', 'week', 'month'].includes(unit) ? unit : 'day';
+        $('schedule-custom-unit').value = ['minute', 'hour', 'day', 'week', 'month'].includes(unit)
+          ? unit
+          : 'day';
       }
       if ($('schedule-repeat').value !== 'custom') {
         $('schedule-custom-every').value = '1';
         $('schedule-custom-unit').value = 'day';
       }
+    }
+
+    function collectScheduleFields() {
+      const kind = $('schedule-kind').value;
+      const recurring = kind === 'recurring';
+      let repeatEvery = 0;
+      let repeatUnit = '';
+      if (recurring) {
+        const preset = $('schedule-repeat').value;
+        if (preset === 'custom') {
+          repeatEvery = Number($('schedule-custom-every').value || 0);
+          repeatUnit = $('schedule-custom-unit').value;
+        } else {
+          const units = { minute: 'minute', hour: 'hour', day: 'day', week: 'week', month: 'month', quarter: 'month' };
+          repeatEvery = preset === 'quarter' ? 3 : 1;
+          repeatUnit = units[preset] || 'day';
+        }
+      }
+      const maxRuns = recurring ? Number($('task-max-runs').value || 0) : 0;
+      return {
+        schedule_kind: kind,
+        start_at: $('schedule-start').value,
+        repeat_every: repeatEvery,
+        repeat_unit: repeatUnit,
+        end_at: recurring ? $('schedule-end-at').value : '',
+        max_runs: maxRuns,
+        missed_policy: $('task-missed-policy').value,
+        delete_after_run: recurring ? false : $('task-delete-after-run').checked,
+      };
     }
 
     function openTaskDialog(task) {
@@ -1229,6 +1406,10 @@
         $('task-retries-custom').value = String(retries);
       }
       $('task-enabled').checked = task ? Boolean(task.enabled) : true;
+      $('task-delete-after-run').checked = task ? Boolean(task.delete_after_run) : true;
+      $('task-missed-policy').value = task?.missed_policy || 'skip';
+      $('task-max-runs').value = task?.max_runs ? String(task.max_runs) : '';
+      $('schedule-end-at').value = task?.end_at || '';
       $('task-note').textContent = '';
       $('task-note').className = 'note dialog-note';
       $('task-card-note').textContent = '';
@@ -1238,10 +1419,12 @@
       syncRetriesCustom();
       $('task-dialog').hidden = false;
       state.modalOpen = true;
+      void refreshSchedulePreview();
       window.setTimeout(() => $('task-name').focus(), 0);
     }
 
     function closeTaskDialog() {
+      previewSeq += 1;
       $('task-dialog').hidden = true;
       state.editingTask = null;
       state.modalOpen = false;
@@ -1249,19 +1432,6 @@
 
     function collectTask() {
       const action = $('task-action').value;
-      const kind = $('schedule-kind').value;
-      let repeatEvery = 0;
-      let repeatUnit = '';
-      if (kind === 'recurring') {
-        const preset = $('schedule-repeat').value;
-        if (preset === 'custom') {
-          repeatEvery = Number($('schedule-custom-every').value || 0);
-          repeatUnit = $('schedule-custom-unit').value;
-        } else {
-          repeatEvery = preset === 'quarter' ? 3 : 1;
-          repeatUnit = preset === 'quarter' ? 'month' : preset;
-        }
-      }
       let retries = Number($('task-retries').value);
       if ($('task-retries').value === 'custom') retries = Number($('task-retries-custom').value || 0);
       let duration = 0;
@@ -1271,13 +1441,11 @@
           : Number($('task-call-duration').value);
       }
       const targetAction = action === 'sms' || action === 'call';
+      const schedule = collectScheduleFields();
       return {
+        ...schedule,
         name: $('task-name').value.trim(),
         enabled: $('task-enabled').checked,
-        schedule_kind: kind,
-        start_at: $('schedule-start').value,
-        repeat_every: repeatEvery,
-        repeat_unit: repeatUnit,
         action,
         device_id: targetAction ? $('task-device').value : '',
         iccid: targetAction ? $('task-iccid').value : '',
@@ -1380,17 +1548,19 @@
     }
 
     function switchTab(name) {
+      state.activeTab = name;
       document.querySelectorAll('.segment').forEach(button => {
         const active = button.dataset.tab === name;
         button.classList.toggle('active', active);
         button.setAttribute('aria-selected', active ? 'true' : 'false');
       });
-      for (const panel of ['tasks', 'settings', 'logs']) {
+      for (const panel of ['tasks', 'history', 'settings', 'logs']) {
         $(`panel-${panel}`).hidden = panel !== name;
       }
       $('top-task-actions').hidden = name !== 'tasks';
       if (name === 'logs') void loadLogs();
       if (name === 'settings') void loadSettings();
+      if (name === 'history') void loadHistory();
       if (name === 'tasks') void loadTasks();
     }
 
@@ -1402,8 +1572,17 @@
     $('task-dialog-close').addEventListener('click', closeTaskDialog);
     $('task-form').addEventListener('submit', saveTask);
     $('task-action').addEventListener('change', syncActionFields);
-    $('schedule-kind').addEventListener('change', syncScheduleFields);
-    $('schedule-repeat').addEventListener('change', syncScheduleFields);
+    $('schedule-kind').addEventListener('change', () => {
+      syncScheduleFields();
+      void refreshSchedulePreview();
+    });
+    $('schedule-repeat').addEventListener('change', () => {
+      syncScheduleFields();
+      void refreshSchedulePreview();
+    });
+    for (const id of ['schedule-start', 'schedule-custom-every', 'schedule-custom-unit', 'schedule-end-at', 'task-max-runs']) {
+      $(id).addEventListener('change', () => void refreshSchedulePreview());
+    }
     $('task-call-duration').addEventListener('change', syncActionFields);
     $('task-retries').addEventListener('change', syncRetriesCustom);
     $('task-read-card').addEventListener('click', () => void readCard());
@@ -1463,11 +1642,22 @@
     });
 
     $('logs-refresh').addEventListener('click', () => void loadLogs());
+    $('history-clear').addEventListener('click', async () => {
+      const confirmed = await askConfirm('清空记录？', '将清空全部执行记录。', '清空');
+      if (!confirmed) return;
+      try {
+        await pluginFetch('/api/history/clear', { method: 'POST', body: '{}' });
+        await loadHistory();
+      } catch (error) {
+        showToast(error.message || '清空失败', 'error');
+      }
+    });
 
     async function pollTasks() {
       if (document.hidden || state.modalOpen) return;
       try {
-        await loadTasks();
+        if (state.activeTab === 'tasks') await loadTasks();
+        if (state.activeTab === 'history') await loadHistory();
       } catch (_) {}
     }
 

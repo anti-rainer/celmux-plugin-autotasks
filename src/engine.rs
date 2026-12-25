@@ -12,28 +12,53 @@ use serde_json::Value;
 
 use crate::app::App;
 use crate::celmux::Line;
-use crate::store::{Task, same_iccid};
+use crate::store::{RunRecord, Task, new_id, same_iccid};
 
-const RETRY_DELAY: Duration = Duration::from_secs(3);
+const RETRY_BASE_SECONDS: u64 = 3;
+const RETRY_MAX_SECONDS: u64 = 60;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SWITCH_REQUEST_INTERVAL: Duration = Duration::from_secs(15);
 const POLICY_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(20);
 const STOP_N_STANDBY_INTERVAL: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunTrigger {
+    Manual,
+    Scheduled,
+    CatchUp,
+}
+
+impl RunTrigger {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Scheduled => "scheduled",
+            Self::CatchUp => "catch_up",
+        }
+    }
+
+    fn scheduled(self) -> bool {
+        matches!(self, Self::Scheduled | Self::CatchUp)
+    }
+}
+
 pub fn start_scheduler(app: Arc<App>) {
     std::thread::spawn(move || {
         crate::logging::info("调度器已启动");
         loop {
             let now = Local::now();
-            tick_tasks(&app, now);
+            let tick = std::panic::AssertUnwindSafe(|| tick_tasks(&app, now));
+            if std::panic::catch_unwind(tick).is_err() {
+                crate::logging::warn("调度检查发生内部错误，已跳过本次检查");
+            }
             std::thread::sleep(Duration::from_millis(500));
         }
     });
 }
 
 fn tick_tasks(app: &Arc<App>, now: chrono::DateTime<Local>) {
-    let mut missed = Vec::new();
+    let mut missed_tasks = Vec::new();
     for task in app.tasks_snapshot() {
         if !task.enabled || task.finished || app.is_running(&task.id) {
             continue;
@@ -41,50 +66,141 @@ fn tick_tasks(app: &Arc<App>, now: chrono::DateTime<Local>) {
         let Ok(schedule) = task.schedule() else {
             continue;
         };
-        if schedule.missed(now, task.last_run_unix) {
-            missed.push(task.id.clone());
+        if !schedule.is_once() && task.max_runs_reached() {
+            finalize_stopped(app, &task, "max_runs", now);
+            continue;
+        }
+        if !schedule.is_once() && schedule.expired(now) {
+            finalize_stopped(app, &task, "expired_end", now);
+            continue;
+        }
+        if schedule
+            .missed_occurrence(now, task.last_run_unix, task.finished)
+            .is_some()
+        {
+            if task.missed_policy == "run_once" {
+                spawn_task_scheduled(Arc::clone(app), &task.id, true);
+            } else if schedule.is_once() {
+                missed_tasks.push(task);
+            }
             continue;
         }
         if schedule.due(now, task.last_run_unix, task.finished) {
-            spawn_task_scheduled(Arc::clone(app), &task.id);
+            spawn_task_scheduled(Arc::clone(app), &task.id, false);
         }
     }
-    for id in missed {
-        let saved = app.update_tasks(|tasks| {
-            if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
-                task.finished = true;
-                task.last_run_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
-                task.last_run_unix = now.timestamp().max(0) as u64;
-                task.last_status = "missed".to_owned();
-                task.last_message = "已错过执行时间".to_owned();
-                task.last_attempts = 0;
-            }
-            Ok(())
-        });
-        match saved {
-            Ok(()) => crate::logging::warn(format!("任务已错过执行时间 id={id}")),
-            Err(error) => crate::logging::warn(format!("任务错过状态写入失败 id={id}: {error}")),
+    for task in missed_tasks {
+        mark_missed(app, &task, now);
+    }
+}
+
+fn finalize_stopped(app: &Arc<App>, task: &Task, reason: &str, now: chrono::DateTime<Local>) {
+    let id = task.id.clone();
+    let result = app.update_tasks(|tasks| {
+        let Some(current) = tasks.iter_mut().find(|item| item.id == id) else {
+            return Ok(false);
+        };
+        if current.finished {
+            return Ok(false);
         }
+        current.finished = true;
+        current.finished_reason = reason.to_owned();
+        Ok(true)
+    });
+    match result {
+        Ok(true) => {
+            let text = if reason == "max_runs" {
+                "达到最多运行次数"
+            } else {
+                "到达结束时间"
+            };
+            crate::logging::info(format!(
+                "任务已结束 id={} name={} reason={text} at={}",
+                task.id,
+                task.name,
+                now.format("%Y-%m-%d %H:%M:%S")
+            ));
+        }
+        Ok(false) => {}
+        Err(error) => crate::logging::warn(format!("任务结束状态写入失败 id={}: {error}", task.id)),
+    }
+}
+
+fn mark_missed(app: &Arc<App>, task: &Task, now: chrono::DateTime<Local>) {
+    let id = task.id.clone();
+    let saved = app.update_tasks(|tasks| {
+        let Some(current) = tasks.iter_mut().find(|item| item.id == id) else {
+            return Ok(false);
+        };
+        if current.finished {
+            return Ok(false);
+        }
+        current.finished = true;
+        current.finished_reason = "missed".to_owned();
+        current.last_run_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        current.last_run_unix = now.timestamp().max(0) as u64;
+        current.last_status = "missed".to_owned();
+        current.last_message = "已错过执行时间".to_owned();
+        current.last_attempts = 0;
+        Ok(true)
+    });
+    match saved {
+        Ok(true) => {
+            let stamp = now.format("%Y-%m-%d %H:%M:%S").to_string();
+            let record = RunRecord {
+                id: new_id("r"),
+                task_id: task.id.clone(),
+                name: task.name.clone(),
+                action: task.action.clone(),
+                trigger: "missed".to_owned(),
+                started_at: stamp.clone(),
+                finished_at: stamp,
+                status: "missed".to_owned(),
+                message: "已错过执行时间".to_owned(),
+                attempts: 0,
+                duration_ms: 0,
+                auto_deleted: false,
+            };
+            if let Err(error) = app.record_run(record) {
+                crate::logging::warn(format!("错过记录写入失败 id={}: {error}", task.id));
+            }
+            crate::logging::warn(format!("任务已错过执行时间 id={}", task.id));
+        }
+        Ok(false) => {}
+        Err(error) => crate::logging::warn(format!("任务错过状态写入失败 id={}: {error}", task.id)),
     }
 }
 
 pub fn spawn_task(app: Arc<App>, task_id: &str) {
-    spawn_task_with_schedule(app, task_id, false);
+    spawn_task_with_trigger(app, task_id, RunTrigger::Manual);
 }
 
-fn spawn_task_scheduled(app: Arc<App>, task_id: &str) {
-    spawn_task_with_schedule(app, task_id, true);
+fn spawn_task_scheduled(app: Arc<App>, task_id: &str, catch_up: bool) {
+    let trigger = if catch_up {
+        RunTrigger::CatchUp
+    } else {
+        RunTrigger::Scheduled
+    };
+    spawn_task_with_trigger(app, task_id, trigger);
 }
 
-fn spawn_task_with_schedule(app: Arc<App>, task_id: &str, scheduled: bool) {
+fn spawn_task_with_trigger(app: Arc<App>, task_id: &str, trigger: RunTrigger) {
     if !app.try_mark_running(task_id) {
         return;
     }
     let id = task_id.to_owned();
-    std::thread::spawn(move || execute_task_run(app, &id, scheduled));
+    std::thread::spawn(move || execute_task_run(app, &id, trigger));
 }
 
-fn execute_task_run(app: Arc<App>, task_id: &str, scheduled: bool) {
+fn retry_delay(attempt: u32) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(5);
+    let seconds = RETRY_BASE_SECONDS
+        .saturating_mul(1_u64 << exponent)
+        .min(RETRY_MAX_SECONDS);
+    Duration::from_secs(seconds)
+}
+
+fn execute_task_run(app: Arc<App>, task_id: &str, trigger: RunTrigger) {
     let Some(task) = app
         .tasks_snapshot()
         .into_iter()
@@ -93,9 +209,14 @@ fn execute_task_run(app: Arc<App>, task_id: &str, scheduled: bool) {
         app.clear_running(task_id);
         return;
     };
+    let started = Local::now();
+    let started_instant = Instant::now();
     crate::logging::info(format!(
-        "任务开始 id={} name={} action={}",
-        task.id, task.name, task.action
+        "任务开始 id={} name={} action={} trigger={}",
+        task.id,
+        task.name,
+        task.action,
+        trigger.id()
     ));
     let _ = app.update_tasks(|tasks| {
         if let Some(current) = tasks.iter_mut().find(|item| item.id == task_id) {
@@ -123,32 +244,81 @@ fn execute_task_run(app: Arc<App>, task_id: &str, scheduled: bool) {
                 ));
                 last_error = error;
                 if attempt < total_attempts {
-                    std::thread::sleep(RETRY_DELAY);
+                    let wait = retry_delay(attempt);
+                    crate::logging::info(format!(
+                        "任务重试等待 id={} wait={}s",
+                        task.id,
+                        wait.as_secs()
+                    ));
+                    std::thread::sleep(wait);
                 }
             }
         }
     }
     let finished = Local::now();
     let finished_unix = finished.timestamp().max(0) as u64;
+    let duration_ms = started_instant
+        .elapsed()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX);
     let (status, message) = match success_message {
         Some(message) => ("success".to_owned(), message),
         None => ("failed".to_owned(), truncate(&last_error, 500)),
     };
+    let scheduled = trigger.scheduled();
+    let done_once = scheduled && task.schedule_kind.eq_ignore_ascii_case("once");
     let saved = app.update_tasks(|tasks| {
-        if let Some(current) = tasks.iter_mut().find(|item| item.id == task_id) {
+        let Some(index) = tasks.iter().position(|item| item.id == task_id) else {
+            return Ok(false);
+        };
+        let remove = {
+            let current = &mut tasks[index];
             current.last_run_at = finished.format("%Y-%m-%d %H:%M:%S").to_string();
             current.last_run_unix = finished_unix;
             current.last_status = status.clone();
             current.last_message = message.clone();
             current.last_attempts = attempts;
-            if scheduled && task.schedule_kind.trim().eq_ignore_ascii_case("once") {
-                current.finished = true;
+            if scheduled {
+                current.run_count = current.run_count.saturating_add(1);
+                if task.schedule_kind.eq_ignore_ascii_case("once") {
+                    current.finished = true;
+                    current.finished_reason = "completed".to_owned();
+                } else if current.max_runs > 0 && current.run_count >= current.max_runs {
+                    current.finished = true;
+                    current.finished_reason = "max_runs".to_owned();
+                }
             }
+            done_once && current.delete_after_run
+        };
+        if remove {
+            tasks.remove(index);
         }
-        Ok(())
+        Ok(remove)
     });
-    if let Err(error) = saved {
-        crate::logging::warn(format!("任务状态写入失败 id={task_id}: {error}"));
+    let auto_deleted = match &saved {
+        Ok(removed) => *removed,
+        Err(error) => {
+            crate::logging::warn(format!("任务状态写入失败 id={task_id}: {error}"));
+            false
+        }
+    };
+    let record = RunRecord {
+        id: new_id("r"),
+        task_id: task.id.clone(),
+        name: task.name.clone(),
+        action: task.action.clone(),
+        trigger: trigger.id().to_owned(),
+        started_at: started.format("%Y-%m-%d %H:%M:%S").to_string(),
+        finished_at: finished.format("%Y-%m-%d %H:%M:%S").to_string(),
+        status: status.clone(),
+        message: message.clone(),
+        attempts,
+        duration_ms,
+        auto_deleted,
+    };
+    if let Err(error) = app.record_run(record) {
+        crate::logging::warn(format!("任务执行记录写入失败 id={}: {error}", task.id));
     }
     if status == "success" {
         crate::logging::info(format!(
@@ -158,6 +328,12 @@ fn execute_task_run(app: Arc<App>, task_id: &str, scheduled: bool) {
     } else {
         crate::logging::warn(format!(
             "任务最终失败 id={} name={} attempts={attempts} error={message}",
+            task.id, task.name
+        ));
+    }
+    if auto_deleted {
+        crate::logging::info(format!(
+            "一次性任务已删除 id={} name={}",
             task.id, task.name
         ));
     }
@@ -770,5 +946,16 @@ mod tests {
             Some("7".to_owned())
         );
         assert_eq!(call_id_from_response(&json!({"call":{}})), None);
+    }
+
+    #[test]
+    fn retry_waits_back_off_and_stay_bounded() {
+        assert_eq!(retry_delay(1), Duration::from_secs(3));
+        assert_eq!(retry_delay(2), Duration::from_secs(6));
+        assert_eq!(retry_delay(3), Duration::from_secs(12));
+        assert_eq!(retry_delay(4), Duration::from_secs(24));
+        assert_eq!(retry_delay(5), Duration::from_secs(48));
+        assert_eq!(retry_delay(6), Duration::from_secs(60));
+        assert_eq!(retry_delay(20), Duration::from_secs(60));
     }
 }

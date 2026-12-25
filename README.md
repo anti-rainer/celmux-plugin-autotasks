@@ -5,7 +5,13 @@ Scheduled automation for the SIM cards and lines Celmux manages.
 ## What it does
 
 - Run a task once at a chosen date and time, or repeat it from a chosen start
-  time every day, week, month, quarter, or a custom number of days/weeks/months.
+  time every minute, hour, day, week, month, quarter, or a custom number of
+  minutes/hours/days/weeks/months.
+- Bound a recurring task with an optional end time and maximum run count;
+  preview the next run before saving.
+- Skip a missed minute or run the missed occurrence once as a catch-up.
+- Delete a one-time task automatically after its scheduled run reaches a final
+  result, unless that option is turned off.
 - Prepare a target card before an SMS or call: switch to the chosen eSIM when
   needed, leave 1-card N-standby when required, and bring the line up as VoWiFi,
   VoLTE or cellular.
@@ -13,12 +19,14 @@ Scheduled automation for the SIM cards and lines Celmux manages.
   eUICC offers its Profile list.
 - Send SMS, place a silent call for a chosen duration, send a notification
   through Celmux's configured channels, or restart Celmux.
-- Retry a failed task as many times as configured.
+- Retry a failed task with exponential backoff up to the configured count, and
+  keep the latest 200 execution records in the History tab.
 
 ```
 Celmux plugin center ──page/config──> celmux-plugin-autotasks ──plugin API──> Celmux
                                             │
-                                            └── data/tasks.json
+                                            ├── data/tasks.json
+                                            └── data/history.json
 ```
 
 ## Requirements
