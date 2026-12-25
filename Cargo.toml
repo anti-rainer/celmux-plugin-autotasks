@@ -1,0 +1,27 @@
+[package]
+name = "celmux-plugin-autotasks"
+description = "Cron-scheduled automation tasks for Celmux: eSIM preparation, SMS, silent calls, notifications and restarts"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["anti-rainer"]
+repository = "https://github.com/anti-rainer/celmux-plugin-autotasks"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[[bin]]
+name = "celmux-plugin-autotasks"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+getrandom = "0.4.3"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = true

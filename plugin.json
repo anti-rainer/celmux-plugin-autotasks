@@ -1,0 +1,33 @@
+{
+  "id": "autotasks",
+  "name": "自动任务",
+  "version": "1.0.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "repository": "anti-rainer/celmux-plugin-autotasks",
+  "description": "按 cron 定时准备 eSIM/VoWiFi 线路并执行短信、无媒体通话、通知和重启任务",
+  "settings": [
+    {
+      "key": "port",
+      "label": "插件 UI 入口端口",
+      "kind": "number",
+      "default": "43771",
+      "hint": "Celmux 插件中心访问本插件页面与配置接口所用的端口（仅本机回环）。"
+    },
+    {
+      "key": "prepare_timeout_seconds",
+      "label": "线路准备超时（秒）",
+      "kind": "number",
+      "default": "120",
+      "hint": "切卡、拉起 VoWiFi/VoLTE 或等待蜂窝注册的最长等待时间。"
+    }
+  ],
+  "permissions": [
+    "lines_read",
+    "devices_read",
+    "calls_control",
+    "sms_send",
+    "lines_control",
+    "system_control",
+    "notify"
+  ]
+}
