@@ -38,7 +38,7 @@ pub fn handle(app: &Arc<App>, request: Request) -> Response {
         ("GET", ["api", "status"]) => Ok(status_response(app)),
         ("GET", ["api", "info"]) => Ok(info_response(app)),
         ("GET", ["api", "catalog"]) => Ok(catalog_response(app)),
-        ("GET", ["api", "card-info"]) => card_info_response(app, &request),
+        ("POST", ["api", "card-info"]) => card_info_response(app, &request),
         ("GET", ["api", "logs"]) => Ok(logs_response(&request)),
         ("GET", ["api", "config"]) => Ok(config_get_response(app)),
         ("POST", ["api", "config"]) => config_set_response(app, &request),
@@ -177,12 +177,20 @@ fn catalog_response(app: &Arc<App>) -> Response {
     }))
 }
 
+#[derive(Deserialize)]
+struct CardInfoRequest {
+    #[serde(default)]
+    device_id: String,
+}
+
 fn card_info_response(app: &Arc<App>, request: &Request) -> Result<Response, Response> {
-    let device_id = request
-        .query_value("device_id")
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| Response::error(400, "缺少设备标识"))?;
+    let payload: CardInfoRequest = request.json_body().and_then(|value| {
+        serde_json::from_value(value).map_err(|error| Response::error(400, error.to_string()))
+    })?;
+    let device_id = payload.device_id.trim().to_owned();
+    if device_id.is_empty() {
+        return Err(Response::error(400, "缺少设备标识"));
+    }
     let card = app
         .client
         .device_card(&device_id)

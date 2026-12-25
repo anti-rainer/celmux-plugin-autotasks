@@ -145,7 +145,7 @@
 
   <section id="panel-logs" hidden>
     <div class="toolbar">
-      <span class="summary">最近 300 行</span>
+      <span class="summary">最近 200 行</span>
       <button id="logs-refresh">刷新</button>
     </div>
     <div class="card logs">
@@ -515,7 +515,7 @@
     }
 
     async function loadLogs() {
-      const data = await pluginFetch('/api/logs?lines=300');
+      const data = await pluginFetch('/api/logs');
       const lines = data.lines || [];
       $('logs').textContent = lines.length ? lines.join('\n') : '暂无日志';
     }
@@ -705,7 +705,10 @@
       note.textContent = '读取中…';
       note.className = 'note';
       try {
-        const data = await pluginFetch(`/api/card-info?device_id=${encodeURIComponent(deviceId)}`);
+        const data = await pluginFetch('/api/card-info', {
+          method: 'POST',
+          body: JSON.stringify({ device_id: deviceId }),
+        });
         const card = data.card || {};
         state.cardFor = deviceId;
         populateCardOptions(card, preferred);

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Reading an eUICC inventory can take longer than an ordinary status call.
-const DEVICE_CARD_TIMEOUT: Duration = Duration::from_secs(90);
+const DEVICE_CARD_TIMEOUT: Duration = Duration::from_secs(80);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Line {
