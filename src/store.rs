@@ -1,22 +1,22 @@
 // Copyright (c) 2026 anti-rainer
 // SPDX-License-Identifier: MIT
 
-//! Tasks, eSIM records and their files under the plugin directory.
+//! Tasks and their file under the plugin directory.
 //!
-//! Files are written as one complete JSON document through a temporary file and
-//! a rename, so a crash leaves the previous complete state rather than half a
-//! file. Activation codes never leave this process except through the explicit
-//! replacement path; the page sees only whether one is saved.
+//! The file is written as one complete JSON document through a temporary file
+//! and a rename, so a crash leaves the previous complete state rather than half
+//! a file. Task bodies (SMS content, notification text, called numbers) are
+//! kept in the task record and never written to the log.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
-pub const MASKED_SECRET: &str = "********";
-const ACTIONS: [&str; 5] = ["notify", "sms", "call", "wake", "restart"];
+use crate::schedule::ScheduleSpec;
+
+const ACTIONS: [&str; 4] = ["notify", "sms", "call", "restart"];
 const STATES: [&str; 3] = ["vowifi", "volte", "station"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -27,8 +27,18 @@ pub struct Task {
     pub name: String,
     #[serde(default)]
     pub enabled: bool,
+    /// `once` or `recurring`.
     #[serde(default)]
-    pub cron: String,
+    pub schedule_kind: String,
+    /// Local date-time at which a once task runs, or a recurring cycle starts.
+    #[serde(default)]
+    pub start_at: String,
+    /// Recurring interval in `repeat_unit`s (quarter is 3 months).
+    #[serde(default)]
+    pub repeat_every: u32,
+    /// `day`, `week` or `month`.
+    #[serde(default)]
+    pub repeat_unit: String,
     #[serde(default)]
     pub action: String,
     #[serde(default)]
@@ -46,9 +56,10 @@ pub struct Task {
     #[serde(default)]
     pub duration_seconds: u64,
     #[serde(default)]
-    pub esim_id: String,
-    #[serde(default)]
     pub retries: u32,
+    /// Set once a one-time task has run at its scheduled minute or missed it.
+    #[serde(default)]
+    pub finished: bool,
     #[serde(default)]
     pub last_run_at: String,
     #[serde(default)]
@@ -63,84 +74,16 @@ pub struct Task {
 
 impl Task {
     pub fn requires_target(&self) -> bool {
-        matches!(self.action.as_str(), "sms" | "call" | "wake")
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct EsimRecord {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub iccid: String,
-    #[serde(default)]
-    pub eid: String,
-    #[serde(default)]
-    pub device_id: String,
-    #[serde(default)]
-    pub lpa_code: String,
-    #[serde(default)]
-    pub activated_on: String,
-    #[serde(default)]
-    pub expires_on: String,
-    #[serde(default)]
-    pub renews_on: String,
-    #[serde(default)]
-    pub plan_name: String,
-    #[serde(default)]
-    pub plan_price: String,
-    #[serde(default)]
-    pub renewal_days: u32,
-    #[serde(default)]
-    pub notes: String,
-    #[serde(default)]
-    pub remind_enabled: bool,
-    #[serde(default)]
-    pub remind_days_before: u32,
-    #[serde(default)]
-    pub remind_time: String,
-    #[serde(default)]
-    pub remind_daily_until_expiry: bool,
-    #[serde(default)]
-    pub last_reminded_on: String,
-}
-
-impl EsimRecord {
-    pub fn expires_date(&self) -> Option<NaiveDate> {
-        parse_date(&self.expires_on)
+        matches!(self.action.as_str(), "sms" | "call")
     }
 
-    pub fn days_left(&self, today: NaiveDate) -> Option<i64> {
-        self.expires_date()
-            .map(|expiry| expiry.signed_duration_since(today).num_days())
-    }
-
-    pub fn public_json(&self, today: NaiveDate) -> Value {
-        let days_left = self.days_left(today);
-        json!({
-            "id": self.id,
-            "name": self.name,
-            "iccid": self.iccid,
-            "eid": self.eid,
-            "device_id": self.device_id,
-            "lpa_saved": !self.lpa_code.is_empty(),
-            "activated_on": self.activated_on,
-            "expires_on": self.expires_on,
-            "renews_on": self.renews_on,
-            "plan_name": self.plan_name,
-            "plan_price": self.plan_price,
-            "renewal_days": self.renewal_days,
-            "notes": self.notes,
-            "remind_enabled": self.remind_enabled,
-            "remind_days_before": self.remind_days_before,
-            "remind_time": self.remind_time,
-            "remind_daily_until_expiry": self.remind_daily_until_expiry,
-            "last_reminded_on": self.last_reminded_on,
-            "days_left": days_left,
-            "expired": days_left.is_some_and(|days| days < 0),
-        })
+    pub fn schedule(&self) -> Result<ScheduleSpec, String> {
+        ScheduleSpec::parse(
+            &self.schedule_kind,
+            &self.start_at,
+            self.repeat_every,
+            &self.repeat_unit,
+        )
     }
 }
 
@@ -154,34 +97,15 @@ pub fn same_iccid(left: &str, right: &str) -> bool {
     !left.is_empty() && left == right
 }
 
-pub fn parse_date(value: &str) -> Option<NaiveDate> {
-    let text = value.trim();
-    if text.is_empty() {
-        return None;
-    }
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
-}
-
-pub fn parse_hhmm(value: &str) -> Option<(u32, u32)> {
-    let text = value.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let (hour, minute) = text.split_once(':')?;
-    let hour = hour.parse::<u32>().ok()?;
-    let minute = minute.parse::<u32>().ok()?;
-    (hour < 24 && minute < 60).then_some((hour, minute))
-}
-
-pub fn validate_task(task: &Task, esims: &[EsimRecord]) -> Result<(), String> {
+pub fn validate_task(task: &Task, now: DateTime<Local>) -> Result<(), String> {
     if task.name.trim().is_empty() {
         return Err("任务名称不能为空".to_owned());
     }
     if task.name.chars().count() > 80 {
         return Err("任务名称过长".to_owned());
     }
-    let cron = crate::cron::Cron::parse(&task.cron)?;
-    let _ = cron;
+    let schedule = task.schedule()?;
+    schedule.validate(now)?;
     if !ACTIONS.contains(&task.action.as_str()) {
         return Err("任务动作无效".to_owned());
     }
@@ -194,11 +118,6 @@ pub fn validate_task(task: &Task, esims: &[EsimRecord]) -> Result<(), String> {
         }
         if task.message.len() > 4000 {
             return Err("通知内容过长".to_owned());
-        }
-        if !task.esim_id.trim().is_empty()
-            && !esims.iter().any(|esim| esim.id == task.esim_id.trim())
-        {
-            return Err("通知关联的 eSIM 档案不存在".to_owned());
         }
         return Ok(());
     }
@@ -230,7 +149,6 @@ pub fn validate_task(task: &Task, esims: &[EsimRecord]) -> Result<(), String> {
                 return Err("通话时长必须在 1-3600 秒之间".to_owned());
             }
         }
-        "wake" => {}
         _ => return Err("任务动作无效".to_owned()),
     }
     Ok(())
@@ -250,41 +168,6 @@ fn validate_number(number: &str) -> Result<(), String> {
     {
         return Err("号码只能包含数字、+、*、#".to_owned());
     }
-    Ok(())
-}
-
-pub fn validate_esim(record: &EsimRecord, existing: Option<&EsimRecord>) -> Result<(), String> {
-    if record.name.trim().is_empty() && record.iccid.trim().is_empty() {
-        return Err("eSIM 名称和 ICCID 不能都为空".to_owned());
-    }
-    if record.name.chars().count() > 80 || record.plan_name.chars().count() > 120 {
-        return Err("名称或套餐名称过长".to_owned());
-    }
-    for value in [&record.activated_on, &record.expires_on, &record.renews_on] {
-        if !value.trim().is_empty() && parse_date(value).is_none() {
-            return Err(format!("日期格式必须是 YYYY-MM-DD: {value}"));
-        }
-    }
-    if let (Some(activated), Some(expires)) = (
-        parse_date(&record.activated_on),
-        parse_date(&record.expires_on),
-    ) && activated > expires
-    {
-        return Err("到期日期不能早于开通日期".to_owned());
-    }
-    if !record.remind_time.trim().is_empty() && parse_hhmm(&record.remind_time).is_none() {
-        return Err("提醒时间格式必须是 HH:MM".to_owned());
-    }
-    if record.remind_days_before > 365 {
-        return Err("提前提醒天数不能超过 365".to_owned());
-    }
-    if record.renewal_days > 3650 {
-        return Err("续费周期不能超过 3650 天".to_owned());
-    }
-    if record.lpa_code.len() > 4096 {
-        return Err("LPA 激活码过长".to_owned());
-    }
-    let _ = existing;
     Ok(())
 }
 
@@ -309,15 +192,12 @@ pub fn new_id(prefix: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct Store {
     tasks_path: PathBuf,
-    esims_path: PathBuf,
 }
 
 impl Store {
     pub fn new(directory: &Path) -> Self {
-        let data = directory.join("data");
         Self {
-            tasks_path: data.join("tasks.json"),
-            esims_path: data.join("esims.json"),
+            tasks_path: directory.join("data").join("tasks.json"),
         }
     }
 
@@ -328,19 +208,8 @@ impl Store {
         })
     }
 
-    pub fn load_esims(&self) -> Vec<EsimRecord> {
-        load_json::<Vec<EsimRecord>>(&self.esims_path).unwrap_or_else(|error| {
-            crate::logging::warn(format!("读取 eSIM 档案失败: {error}"));
-            Vec::new()
-        })
-    }
-
     pub fn save_tasks(&self, tasks: &[Task]) -> Result<(), String> {
         write_json(&self.tasks_path, tasks)
-    }
-
-    pub fn save_esims(&self, esims: &[EsimRecord]) -> Result<(), String> {
-        write_json(&self.esims_path, esims)
     }
 }
 
@@ -378,13 +247,24 @@ fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    fn now() -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 12, 25, 10, 0, 0)
+            .single()
+            .unwrap()
+    }
 
     fn task() -> Task {
         Task {
             id: "t-1".to_owned(),
             name: "早间短信".to_owned(),
             enabled: true,
-            cron: "0 9 * * *".to_owned(),
+            schedule_kind: "recurring".to_owned(),
+            start_at: "2099-01-01T09:00".to_owned(),
+            repeat_every: 1,
+            repeat_unit: "day".to_owned(),
             action: "sms".to_owned(),
             device_id: "dji1".to_owned(),
             iccid: "89044045216727494800".to_owned(),
@@ -399,20 +279,42 @@ mod tests {
     #[test]
     fn a_task_round_trips_and_validates() {
         let value = task();
-        assert!(validate_task(&value, &[]).is_ok());
+        assert!(validate_task(&value, now()).is_ok());
         let text = serde_json::to_string(&value).unwrap();
         let decoded: Task = serde_json::from_str(&text).unwrap();
         assert_eq!(decoded.name, value.name);
         assert_eq!(decoded.retries, 2);
+        assert_eq!(decoded.repeat_every, 1);
+        assert_eq!(decoded.schedule_kind, "recurring");
+        assert!(decoded.schedule().is_ok());
     }
 
     #[test]
-    fn target_tasks_require_an_esim_state() {
+    fn target_tasks_require_an_esim_state_and_wake_is_not_an_action() {
         let mut value = task();
         value.required_state = String::new();
-        assert!(validate_task(&value, &[]).is_err());
+        assert!(validate_task(&value, now()).is_err());
         value.required_state = "station".to_owned();
-        assert!(validate_task(&value, &[]).is_ok());
+        assert!(validate_task(&value, now()).is_ok());
+        value.action = "wake".to_owned();
+        assert!(validate_task(&value, now()).is_err());
+    }
+
+    #[test]
+    fn once_tasks_must_be_in_the_future() {
+        let mut value = task();
+        value.schedule_kind = "once".to_owned();
+        value.start_at = "2026-12-25T09:00".to_owned();
+        value.repeat_every = 0;
+        value.repeat_unit.clear();
+        assert!(validate_task(&value, now()).is_err());
+        value.start_at = "2026-12-25T12:00".to_owned();
+        assert!(validate_task(&value, now()).is_ok());
+
+        value.action = "notify".to_owned();
+        value.message = "早安".to_owned();
+        value.start_at = "2026-12-25T09:00".to_owned();
+        assert!(validate_task(&value, now()).is_err());
     }
 
     #[test]
@@ -420,31 +322,34 @@ mod tests {
         let mut value = task();
         value.action = "call".to_owned();
         value.duration_seconds = 0;
-        assert!(validate_task(&value, &[]).is_err());
-        value.duration_seconds = 60;
-        assert!(validate_task(&value, &[]).is_ok());
+        assert!(validate_task(&value, now()).is_err());
+        value.duration_seconds = 1;
+        assert!(validate_task(&value, now()).is_ok());
         value.duration_seconds = 3601;
-        assert!(validate_task(&value, &[]).is_err());
+        assert!(validate_task(&value, now()).is_err());
     }
 
     #[test]
-    fn esim_activation_code_is_masked_and_dates_are_checked() {
-        let mut record = EsimRecord {
-            id: "e-1".to_owned(),
-            name: "Travel".to_owned(),
-            lpa_code: "LPA:1$example$code".to_owned(),
-            expires_on: "2026-12-31".to_owned(),
-            ..EsimRecord::default()
-        };
-        assert!(validate_esim(&record, None).is_ok());
-        let public = record.public_json(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap());
-        assert!(public.get("lpa_code").is_none());
-        assert_eq!(public["lpa_saved"], true);
-        assert_eq!(public["days_left"], 6);
-        assert!(!public.to_string().contains("LPA:1"));
+    fn notification_requires_text_and_restart_needs_no_target() {
+        let mut value = task();
+        value.action = "notify".to_owned();
+        value.message.clear();
+        assert!(validate_task(&value, now()).is_err());
+        value.message = "起床了".to_owned();
+        assert!(validate_task(&value, now()).is_ok());
+        value.action = "restart".to_owned();
+        value.message.clear();
+        assert!(validate_task(&value, now()).is_ok());
+    }
 
-        record.activated_on = "2027-01-01".to_owned();
-        assert!(validate_esim(&record, None).is_err());
+    #[test]
+    fn iccids_compare_without_padding() {
+        assert!(same_iccid("89044045216727494800F", "89044045216727494800"));
+        assert_eq!(
+            canonical_iccid(" 89044045216727494800F "),
+            "89044045216727494800"
+        );
+        assert!(!same_iccid("", ""));
     }
 
     #[test]
@@ -456,6 +361,7 @@ mod tests {
         let loaded = store.load_tasks();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "t-1");
+        assert!(dir.join("data").join("tasks.json").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

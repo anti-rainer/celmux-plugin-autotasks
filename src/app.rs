@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::celmux::Client;
 use crate::config::Config;
-use crate::store::{EsimRecord, Store, Task};
+use crate::store::{Store, Task};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -21,7 +21,6 @@ pub struct Settings {
 #[derive(Default)]
 pub struct State {
     pub tasks: Vec<Task>,
-    pub esims: Vec<EsimRecord>,
 }
 
 pub struct App {
@@ -38,7 +37,6 @@ impl App {
         let store = Store::new(directory);
         let state = State {
             tasks: store.load_tasks(),
-            esims: store.load_esims(),
         };
         let settings = Settings {
             port: config.port,
@@ -58,13 +56,6 @@ impl App {
         self.state
             .lock()
             .map(|state| state.tasks.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn esims_snapshot(&self) -> Vec<EsimRecord> {
-        self.state
-            .lock()
-            .map(|state| state.esims.clone())
             .unwrap_or_default()
     }
 
@@ -130,30 +121,6 @@ impl App {
             }
             Err(error) => {
                 state.tasks = previous;
-                Err(error)
-            }
-        }
-    }
-
-    pub fn update_esims<T>(
-        &self,
-        update: impl FnOnce(&mut Vec<EsimRecord>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| "eSIM 档案状态锁定失败".to_owned())?;
-        let previous = state.esims.clone();
-        match update(&mut state.esims) {
-            Ok(value) => {
-                if let Err(error) = self.store.save_esims(&state.esims) {
-                    state.esims = previous;
-                    return Err(format!("eSIM 档案写入失败: {error}"));
-                }
-                Ok(value)
-            }
-            Err(error) => {
-                state.esims = previous;
                 Err(error)
             }
         }

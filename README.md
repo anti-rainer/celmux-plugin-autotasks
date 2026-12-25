@@ -1,22 +1,24 @@
 # celmux-plugin-autotasks
 
-Cron-scheduled automation for the SIM cards and lines Celmux manages.
+Scheduled automation for the SIM cards and lines Celmux manages.
 
 ## What it does
 
-- Run scheduled tasks on a cron expression.
-- Prepare a target eSIM before the task: switch to it when needed, handle a
-  card in N-standby, and bring its line up as VoWiFi, VoLTE or cellular.
+- Run a task once at a chosen date and time, or repeat it from a chosen start
+  time every day, week, month, quarter, or a custom number of days/weeks/months.
+- Prepare a target card before an SMS or call: switch to the chosen eSIM when
+  needed, leave 1-card N-standby when required, and bring the line up as VoWiFi,
+  VoLTE or cellular.
+- Read a device's card from the task form: an ordinary SIM offers its ICCID, an
+  eUICC offers its Profile list.
 - Send SMS, place a silent call for a chosen duration, send a notification
   through Celmux's configured channels, or restart Celmux.
 - Retry a failed task as many times as configured.
-- Keep an eSIM record per card: activation and expiry dates, renewal date,
-  plan and price, LPA activation code, and expiry reminders.
 
 ```
 Celmux plugin center ──page/config──> celmux-plugin-autotasks ──plugin API──> Celmux
                                             │
-                                            └── data/tasks.json / data/esims.json
+                                            └── data/tasks.json
 ```
 
 ## Requirements
@@ -29,7 +31,7 @@ Celmux plugin center ──page/config──> celmux-plugin-autotasks ──plug
 ## Setup
 
 Install the plugin from Celmux, enable it, grant the permissions it requests,
-then open its page to add tasks and eSIM records.
+then open its page to add tasks.
 
 ## License
 

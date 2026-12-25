@@ -1,6 +1,6 @@
 [package]
 name = "celmux-plugin-autotasks"
-description = "Cron-scheduled automation tasks for Celmux: eSIM preparation, SMS, silent calls, notifications and restarts"
+description = "Scheduled automation tasks for Celmux: eSIM preparation, SMS, silent calls, notifications and restarts"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"

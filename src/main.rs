@@ -7,10 +7,10 @@ mod api;
 mod app;
 mod celmux;
 mod config;
-mod cron;
 mod engine;
 mod http;
 mod logging;
+mod schedule;
 mod store;
 
 use std::sync::Arc;

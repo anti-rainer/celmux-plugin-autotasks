@@ -12,7 +12,6 @@
     --muted: #6b778c;
     --border: #dce3ee;
     --accent: #2563eb;
-    --accent-soft: #e8f0ff;
     --ok: #15803d;
     --ok-soft: #e7f7ee;
     --warn: #b45309;
@@ -76,6 +75,9 @@
   .field.wide { grid-column: 1 / -1; }
   .field.check { flex-direction: row; align-items: center; gap: 8px; }
   .field.check > input { width: auto; }
+  .inline { display: flex; gap: 8px; align-items: stretch; }
+  .inline > select, .inline > input { flex: 1 1 auto; min-width: 0; }
+  .inline > button { flex: 0 0 auto; white-space: nowrap; }
   label { color: var(--muted); font-size: 12px; }
   input, select, textarea {
     width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
@@ -110,7 +112,6 @@
   </div>
   <nav class="tabs">
     <button class="tab active" data-tab="tasks">任务</button>
-    <button class="tab" data-tab="esims">eSIM</button>
     <button class="tab" data-tab="settings">设置</button>
     <button class="tab" data-tab="logs">日志</button>
   </nav>
@@ -121,14 +122,6 @@
       <button class="primary" id="task-add">新建任务</button>
     </div>
     <div class="list" id="tasks-list"></div>
-  </section>
-
-  <section id="panel-esims" hidden>
-    <div class="toolbar">
-      <span class="summary" id="esims-summary"></span>
-      <button class="primary" id="esim-add">新建档案</button>
-    </div>
-    <div class="list" id="esims-list"></div>
   </section>
 
   <section id="panel-settings" hidden>
@@ -169,29 +162,63 @@
           <input id="task-name" type="text" maxlength="80" required>
         </div>
         <div class="field">
-          <label for="task-cron">Cron 表达式</label>
-          <input id="task-cron" type="text" placeholder="0 9 * * *" required>
-        </div>
-        <div class="field">
           <label for="task-action">动作</label>
           <select id="task-action">
             <option value="notify">通知</option>
             <option value="sms">短信</option>
             <option value="call">无媒体通话</option>
-            <option value="wake">拉起线路</option>
             <option value="restart">重启 Celmux</option>
           </select>
+        </div>
+        <div class="field">
+          <label for="schedule-kind">调度</label>
+          <select id="schedule-kind">
+            <option value="once">一次性</option>
+            <option value="recurring">循环任务</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="schedule-start" id="schedule-start-label">执行时间</label>
+          <input id="schedule-start" type="datetime-local" step="60" required>
+        </div>
+      </div>
+
+      <div class="fields" id="schedule-repeat-fields">
+        <div class="field">
+          <label for="schedule-repeat">循环周期</label>
+          <select id="schedule-repeat">
+            <option value="day">每天</option>
+            <option value="week">每周</option>
+            <option value="month">每月</option>
+            <option value="quarter">每季</option>
+            <option value="custom">自定义</option>
+          </select>
+        </div>
+        <div class="field" id="schedule-custom-fields">
+          <label for="schedule-custom-every">自定义间隔</label>
+          <div class="inline">
+            <input id="schedule-custom-every" type="number" inputmode="numeric" min="1" max="365" value="1">
+            <select id="schedule-custom-unit">
+              <option value="day">天</option>
+              <option value="week">周</option>
+              <option value="month">月</option>
+            </select>
+          </div>
         </div>
       </div>
 
       <div class="fields" id="task-target-fields">
-        <div class="field">
+        <div class="field wide">
           <label for="task-device">目标设备</label>
-          <input id="task-device" type="text" list="device-options" placeholder="设备 ID">
+          <div class="inline">
+            <select id="task-device"></select>
+            <button type="button" id="task-read-card">读取</button>
+          </div>
+          <span class="note" id="task-card-note"></span>
         </div>
         <div class="field">
           <label for="task-iccid">目标 eSIM ICCID</label>
-          <input id="task-iccid" type="text" list="iccid-options" placeholder="ICCID">
+          <select id="task-iccid"></select>
         </div>
         <div class="field">
           <label for="task-state">线路状态</label>
@@ -206,11 +233,7 @@
       <div class="fields" id="task-notify-fields">
         <div class="field wide">
           <label for="task-message">通知内容</label>
-          <textarea id="task-message" placeholder="可用 {name} {iccid} {expiry} {days_left} {plan}"></textarea>
-        </div>
-        <div class="field wide">
-          <label for="task-esim">关联 eSIM 档案</label>
-          <select id="task-esim"></select>
+          <textarea id="task-message"></textarea>
         </div>
       </div>
 
@@ -274,88 +297,6 @@
     </form>
   </div>
 
-  <div class="dialog-backdrop" id="esim-dialog" hidden>
-    <form class="dialog" id="esim-form">
-      <h2 id="esim-dialog-title">新建 eSIM 档案</h2>
-      <div class="fields">
-        <div class="field">
-          <label for="esim-name">名称</label>
-          <input id="esim-name" type="text" maxlength="80">
-        </div>
-        <div class="field">
-          <label for="esim-iccid">ICCID</label>
-          <input id="esim-iccid" type="text" list="iccid-options">
-        </div>
-        <div class="field">
-          <label for="esim-eid">EID</label>
-          <input id="esim-eid" type="text">
-        </div>
-        <div class="field">
-          <label for="esim-device">关联设备</label>
-          <input id="esim-device" type="text" list="device-options">
-        </div>
-        <div class="field wide">
-          <label for="esim-lpa">LPA 激活码</label>
-          <textarea id="esim-lpa" spellcheck="false" autocomplete="off"></textarea>
-        </div>
-        <div class="field">
-          <label for="esim-activated">开通日期</label>
-          <input id="esim-activated" type="date">
-        </div>
-        <div class="field">
-          <label for="esim-expires">到期日期</label>
-          <input id="esim-expires" type="date">
-        </div>
-        <div class="field">
-          <label for="esim-renews">续费日期</label>
-          <input id="esim-renews" type="date">
-        </div>
-        <div class="field">
-          <label for="esim-plan">套餐名称</label>
-          <input id="esim-plan" type="text" maxlength="120">
-        </div>
-        <div class="field">
-          <label for="esim-price">套餐价格</label>
-          <input id="esim-price" type="text">
-        </div>
-        <div class="field">
-          <label for="esim-renewal-days">续费周期（天）</label>
-          <input id="esim-renewal-days" type="number" inputmode="numeric" min="0" max="3650">
-        </div>
-        <div class="field wide">
-          <label for="esim-notes">备注</label>
-          <textarea id="esim-notes"></textarea>
-        </div>
-      </div>
-      <div class="fields">
-        <div class="field check">
-          <input id="esim-remind-enabled" type="checkbox">
-          <label for="esim-remind-enabled">到期提醒</label>
-        </div>
-        <div class="field check">
-          <input id="esim-remind-daily" type="checkbox">
-          <label for="esim-remind-daily">到期前每天提醒</label>
-        </div>
-        <div class="field">
-          <label for="esim-remind-days">提前天数</label>
-          <input id="esim-remind-days" type="number" inputmode="numeric" min="0" max="365">
-        </div>
-        <div class="field">
-          <label for="esim-remind-time">提醒时间</label>
-          <input id="esim-remind-time" type="time">
-        </div>
-      </div>
-      <div class="note" id="esim-note"></div>
-      <div class="dialog-actions">
-        <button type="button" id="esim-cancel">取消</button>
-        <button type="submit" class="primary" id="esim-save">保存</button>
-      </div>
-    </form>
-  </div>
-
-  <datalist id="device-options"></datalist>
-  <datalist id="iccid-options"></datalist>
-
   <script>
   (function () {
     const RUNTIME_MATCH = location.pathname.match(/\/api\/plugins\/([^/]+)\/ui/);
@@ -364,11 +305,10 @@
 
     const state = {
       tasks: [],
-      esims: [],
-      catalog: { devices: [], lines: [], reachable: false },
+      catalog: { devices: [], reachable: false },
       editingTask: null,
-      editingEsim: null,
       modalOpen: false,
+      cardFor: '',
     };
 
     async function pluginFetch(path, options = {}) {
@@ -399,38 +339,65 @@
       notify: '通知',
       sms: '短信',
       call: '无媒体通话',
-      wake: '拉起线路',
       restart: '重启 Celmux',
     };
     const STATE_LABELS = { vowifi: 'VoWiFi', volte: 'VoLTE', station: '基站' };
-    const STATUS_LABELS = {
-      running: '执行中', success: '成功', failed: '失败', '': '未执行',
-    };
+    const UNIT_LABELS = { day: '天', week: '周', month: '月' };
+
+    function pad2(value) { return String(value).padStart(2, '0'); }
+
+    function defaultStart() {
+      const date = new Date(Date.now() + 5 * 60 * 1000);
+      date.setSeconds(0, 0);
+      return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+    }
+
+    function startText(value) {
+      return String(value || '').replace('T', ' ');
+    }
+
+    function repeatText(task) {
+      const every = Number(task.repeat_every || 1);
+      const unit = task.repeat_unit || 'day';
+      if (every === 1 && unit === 'day') return '每天';
+      if (every === 1 && unit === 'week') return '每周';
+      if (every === 1 && unit === 'month') return '每月';
+      if (every === 3 && unit === 'month') return '每季';
+      return `每 ${every} ${UNIT_LABELS[unit] || unit}`;
+    }
+
+    function scheduleText(task) {
+      if (task.schedule_kind === 'once') return `一次性 · ${startText(task.start_at)}`;
+      return `${repeatText(task)} · 从 ${startText(task.start_at)}`;
+    }
 
     function badgeClass(task) {
       if (task.running || task.last_status === 'running') return 'warn';
-      if (task.last_status === 'failed') return 'err';
+      if (task.last_status === 'failed' || task.last_status === 'missed') return 'err';
       if (task.last_status === 'success') return 'ok';
+      if (task.finished) return 'ok';
       return 'muted';
     }
 
     function statusText(task) {
-      if (!task.enabled) return '已停用';
       if (task.running || task.last_status === 'running') return '执行中';
+      if (task.last_status === 'missed') return '已错过';
+      if (!task.enabled && !task.finished) return '已停用';
+      if (task.finished) return task.last_status === 'failed' ? '失败' : '已完成';
       if (task.last_status === 'failed') return `失败 · ${task.last_attempts || 0} 次`;
       if (task.last_status === 'success') return '成功';
       return '待执行';
     }
 
     function taskTarget(task) {
-      if (task.action === 'notify') {
-        return task.esim_id ? `档案 ${task.esim_id}` : '通知';
-      }
       if (task.action === 'restart') return 'Celmux';
+      if (task.action === 'notify') return '';
       const stateText = STATE_LABELS[task.required_state] || task.required_state;
-      const suffix = task.action === 'sms' || task.action === 'call'
-        ? ` · ${task.action === 'sms' ? '短信' : `通话 ${task.duration_seconds || 0}s`}`
-        : '';
+      const suffix = task.action === 'sms'
+        ? ' · 短信'
+        : task.action === 'call'
+          ? ` · 通话 ${task.duration_seconds || 0}s`
+          : '';
       return `${task.device_id} / ${task.iccid} · ${stateText}${suffix}`;
     }
 
@@ -438,106 +405,90 @@
       const list = $('tasks-list');
       const summary = $('tasks-summary');
       const running = state.tasks.filter(task => task.running).length;
-      const enabled = state.tasks.filter(task => task.enabled).length;
+      const enabled = state.tasks.filter(task => task.enabled && !task.finished).length;
       summary.textContent = `${state.tasks.length} 项 · 启用 ${enabled}${running ? ` · 执行中 ${running}` : ''}`;
       if (!state.tasks.length) {
         list.innerHTML = '<div class="empty">暂无任务</div>';
         return;
       }
-      list.innerHTML = state.tasks.map(task => `
+      list.innerHTML = state.tasks.map(task => {
+        const target = taskTarget(task);
+        const actions = [];
+        if (!task.finished) {
+          actions.push(`<button type="button" data-task-action="run" data-id="${esc(task.id)}">立即运行</button>`);
+        }
+        actions.push(`<button type="button" data-task-action="edit" data-id="${esc(task.id)}">编辑</button>`);
+        if (!task.finished) {
+          actions.push(`<button type="button" data-task-action="toggle" data-id="${esc(task.id)}">${task.enabled ? '停用' : '启用'}</button>`);
+        }
+        actions.push(`<button type="button" class="danger" data-task-action="delete" data-id="${esc(task.id)}">删除</button>`);
+        return `
         <div class="card" data-task-id="${esc(task.id)}">
           <div class="card-head">
             <div class="card-title">${esc(task.name || '未命名')}</div>
             <span class="badge ${badgeClass(task)}">${esc(statusText(task))}</span>
           </div>
           <div class="card-meta">
-            <span>${esc(task.cron)}</span>
-            <span>下次 ${esc(task.next_run || '—')}</span>
-            <span>${esc(ACTION_LABELS[task.action] || task.action)}：${esc(taskTarget(task))}</span>
+            <span>${esc(scheduleText(task))}</span>
+            ${task.finished ? '' : `<span>下次 ${esc(task.next_run || '—')}</span>`}
+            <span>${esc(ACTION_LABELS[task.action] || task.action)}${target ? `：${esc(target)}` : ''}</span>
             <span>重试 ${task.retries}</span>
           </div>
           ${task.last_message ? `<div class="card-meta"><span>${esc(task.last_message)}</span></div>` : ''}
-          <div class="card-actions">
-            <button type="button" data-task-action="run" data-id="${esc(task.id)}">立即运行</button>
-            <button type="button" data-task-action="edit" data-id="${esc(task.id)}">编辑</button>
-            <button type="button" data-task-action="toggle" data-id="${esc(task.id)}">${task.enabled ? '停用' : '启用'}</button>
-            <button type="button" class="danger" data-task-action="delete" data-id="${esc(task.id)}">删除</button>
-          </div>
+          <div class="card-actions">${actions.join('')}</div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
 
-    function expiryText(esim) {
-      if (esim.days_left === null || esim.days_left === undefined) return '无到期日';
-      if (esim.days_left < 0) return `已过期 ${Math.abs(esim.days_left)} 天`;
-      if (esim.days_left === 0) return '今天到期';
-      return `${esim.days_left} 天后到期`;
+    function renderDevices() {
+      const select = $('task-device');
+      const previous = select.value;
+      const devices = state.catalog.devices || [];
+      const options = [];
+      if (!devices.length) options.push('<option value="">无设备</option>');
+      for (const device of devices) {
+        options.push(`<option value="${esc(device.id)}">${esc(device.name || device.id)}</option>`);
+      }
+      select.innerHTML = options.join('');
+      if ([...select.options].some(option => option.value === previous)) select.value = previous;
     }
 
-    function esimBadge(esim) {
-      if (esim.days_left === null || esim.days_left === undefined) return 'muted';
-      if (esim.days_left < 0) return 'err';
-      if (esim.days_left <= (esim.remind_days_before || 0)) return 'warn';
-      return 'ok';
+    function setIccidPlaceholder(text) {
+      const select = $('task-iccid');
+      select.innerHTML = `<option value="">${esc(text)}</option>`;
+      select.value = '';
     }
 
-    function renderEsims() {
-      const list = $('esims-list');
-      const summary = $('esims-summary');
-      const expiring = state.esims.filter(esim => Number.isInteger(esim.days_left)
-        && esim.days_left >= 0 && esim.days_left <= (esim.remind_days_before || 0)
-        && esim.remind_enabled).length;
-      summary.textContent = `${state.esims.length} 张${expiring ? ` · 待提醒 ${expiring}` : ''}`;
-      if (!state.esims.length) {
-        list.innerHTML = '<div class="empty">暂无 eSIM 档案</div>';
+    function populateCardOptions(card, preferred) {
+      const select = $('task-iccid');
+      const options = [];
+      if (card.kind === 'psim') {
+        const iccid = String(card.iccid || '').trim();
+        if (iccid) options.push({ value: iccid, label: iccid });
+      } else {
+        for (const profile of card.profiles || []) {
+          const iccid = String(profile.iccid || '').trim();
+          if (!iccid) continue;
+          const name = profile.name || profile.profile_name || '';
+          options.push({ value: iccid, label: name ? `${name} · ${iccid}` : iccid });
+        }
+      }
+      if (!options.length) {
+        setIccidPlaceholder('未读到卡片');
         return;
       }
-      list.innerHTML = state.esims.map(esim => `
-        <div class="card" data-esim-id="${esc(esim.id)}">
-          <div class="card-head">
-            <div class="card-title">${esc(esim.name || esim.iccid || '未命名')}</div>
-            <span class="badge ${esimBadge(esim)}">${esc(expiryText(esim))}</span>
-          </div>
-          <div class="card-meta">
-            ${esim.iccid ? `<span>${esc(esim.iccid)}</span>` : ''}
-            ${esim.device_id ? `<span>设备 ${esc(esim.device_id)}</span>` : ''}
-            ${esim.plan_name ? `<span>${esc(esim.plan_name)}</span>` : ''}
-            ${esim.plan_price ? `<span>${esc(esim.plan_price)}</span>` : ''}
-            ${esim.expires_on ? `<span>到期 ${esc(esim.expires_on)}</span>` : ''}
-            ${esim.renews_on ? `<span>续费 ${esc(esim.renews_on)}</span>` : ''}
-            ${esim.lpa_saved ? '<span>LPA 已保存</span>' : ''}
-            ${esim.remind_enabled ? `<span>提醒 ${esc(esim.remind_time || '09:00')}</span>` : ''}
-          </div>
-          <div class="card-actions">
-            <button type="button" data-esim-action="edit" data-id="${esc(esim.id)}">编辑</button>
-            <button type="button" class="danger" data-esim-action="delete" data-id="${esc(esim.id)}">删除</button>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    function renderCatalog() {
-      const devices = state.catalog.devices || [];
-      const lines = state.catalog.lines || [];
-      $('device-options').innerHTML = devices.map(device =>
-        `<option value="${esc(device.id)}">${esc(device.name || device.id)}</option>`
+      select.innerHTML = options.map(option =>
+        `<option value="${esc(option.value)}">${esc(option.label)}</option>`
       ).join('');
-      const seen = new Set();
-      const options = [];
-      for (const line of lines) {
-        if (!line.iccid || seen.has(line.iccid)) continue;
-        seen.add(line.iccid);
-        const label = [line.device_id, line.profile_name || line.operator_name, line.iccid]
-          .filter(Boolean).join(' · ');
-        options.push(`<option value="${esc(line.iccid)}">${esc(label)}</option>`);
+      const wanted = preferred
+        || String(card.active_iccid || '').trim()
+        || String(card.iccid || '').trim();
+      if (wanted && [...select.options].some(option => option.value === wanted)) {
+        select.value = wanted;
+      } else {
+        select.selectedIndex = 0;
       }
-      $('iccid-options').innerHTML = options.join('');
-      const select = $('task-esim');
-      const current = select.value;
-      select.innerHTML = '<option value="">无</option>' + state.esims.map(esim =>
-        `<option value="${esc(esim.id)}">${esc(esim.name || esim.iccid || esim.id)}</option>`
-      ).join('');
-      if ([...select.options].some(option => option.value === current)) select.value = current;
     }
 
     async function loadCatalog() {
@@ -545,22 +496,15 @@
         const data = await pluginFetch('/api/catalog');
         state.catalog = data;
       } catch (error) {
-        state.catalog = { reachable: false, devices: [], lines: [] };
+        state.catalog = { reachable: false, devices: [] };
       }
-      renderCatalog();
+      renderDevices();
     }
 
     async function loadTasks() {
       const data = await pluginFetch('/api/tasks');
       state.tasks = data.tasks || [];
       renderTasks();
-    }
-
-    async function loadEsims() {
-      const data = await pluginFetch('/api/esims');
-      state.esims = data.esims || [];
-      renderEsims();
-      renderCatalog();
     }
 
     async function loadSettings() {
@@ -576,30 +520,74 @@
       $('logs').textContent = lines.length ? lines.join('\n') : '暂无日志';
     }
 
-    function toggleTaskFields() {
+    function syncScheduleFields() {
+      const recurring = $('schedule-kind').value === 'recurring';
+      const custom = $('schedule-repeat').value === 'custom';
+      $('schedule-start-label').textContent = recurring ? '开始时间' : '执行时间';
+      $('schedule-repeat-fields').hidden = !recurring;
+      $('schedule-custom-fields').hidden = !recurring || !custom;
+    }
+
+    function syncActionFields() {
       const action = $('task-action').value;
-      $('task-target-fields').hidden = !['sms', 'call', 'wake'].includes(action);
+      $('task-target-fields').hidden = !['sms', 'call'].includes(action);
       $('task-notify-fields').hidden = action !== 'notify';
       $('task-sms-fields').hidden = action !== 'sms';
       $('task-call-fields').hidden = action !== 'call';
       $('task-call-custom-field').hidden = action !== 'call' || $('task-call-duration').value !== 'custom';
     }
 
-    function toggleRetriesCustom() {
+    function syncRetriesCustom() {
       $('task-retries-custom-field').hidden = $('task-retries').value !== 'custom';
+    }
+
+    function fillRepeatPreset(task) {
+      if (!task || task.schedule_kind !== 'recurring') {
+        $('schedule-repeat').value = 'day';
+        $('schedule-custom-every').value = '1';
+        $('schedule-custom-unit').value = 'day';
+        return;
+      }
+      const every = Number(task.repeat_every || 1);
+      const unit = task.repeat_unit || 'day';
+      if (unit === 'day' && every === 1) $('schedule-repeat').value = 'day';
+      else if (unit === 'week' && every === 1) $('schedule-repeat').value = 'week';
+      else if (unit === 'month' && every === 1) $('schedule-repeat').value = 'month';
+      else if (unit === 'month' && every === 3) $('schedule-repeat').value = 'quarter';
+      else {
+        $('schedule-repeat').value = 'custom';
+        $('schedule-custom-every').value = String(every);
+        $('schedule-custom-unit').value = ['day', 'week', 'month'].includes(unit) ? unit : 'day';
+      }
+      if ($('schedule-repeat').value !== 'custom') {
+        $('schedule-custom-every').value = '1';
+        $('schedule-custom-unit').value = 'day';
+      }
     }
 
     function openTaskDialog(task) {
       state.editingTask = task || null;
+      state.cardFor = '';
       $('task-dialog-title').textContent = task ? '编辑任务' : '新建任务';
       $('task-name').value = task?.name || '';
-      $('task-cron').value = task?.cron || '0 9 * * *';
       $('task-action').value = task?.action || 'notify';
-      $('task-device').value = task?.device_id || '';
-      $('task-iccid').value = task?.iccid || '';
+      $('schedule-kind').value = task?.schedule_kind || 'once';
+      $('schedule-start').value = task?.start_at || defaultStart();
+      fillRepeatPreset(task);
+      renderDevices();
+      const deviceSelect = $('task-device');
+      const deviceId = task?.device_id || '';
+      if (deviceId && ![...deviceSelect.options].some(option => option.value === deviceId)) {
+        deviceSelect.insertAdjacentHTML('beforeend', `<option value="${esc(deviceId)}">${esc(deviceId)}</option>`);
+      }
+      if (deviceId) deviceSelect.value = deviceId;
+      setIccidPlaceholder('请读取卡片');
+      if (task?.iccid) {
+        $('task-iccid').innerHTML = `<option value="${esc(task.iccid)}">${esc(task.iccid)}</option>`;
+        $('task-iccid').value = task.iccid;
+      }
       $('task-state').value = task?.required_state || 'vowifi';
       $('task-message').value = task?.message || '';
-      $('task-esim').value = task?.esim_id || '';
       $('task-sms-number').value = task?.action === 'sms' ? (task.number || '') : '';
       $('task-sms-content').value = task?.action === 'sms' ? (task.content || '') : '';
       $('task-call-number').value = task?.action === 'call' ? (task.number || '') : '';
@@ -622,8 +610,10 @@
       $('task-enabled').checked = task ? Boolean(task.enabled) : true;
       $('task-note').textContent = '';
       $('task-note').className = 'note';
-      toggleTaskFields();
-      toggleRetriesCustom();
+      $('task-card-note').textContent = '';
+      syncActionFields();
+      syncScheduleFields();
+      syncRetriesCustom();
       $('task-dialog').hidden = false;
       state.modalOpen = true;
     }
@@ -631,11 +621,24 @@
     function closeTaskDialog() {
       $('task-dialog').hidden = true;
       state.editingTask = null;
-      state.modalOpen = !$('esim-dialog').hidden;
+      state.modalOpen = false;
     }
 
     function collectTask() {
       const action = $('task-action').value;
+      const kind = $('schedule-kind').value;
+      let repeatEvery = 0;
+      let repeatUnit = '';
+      if (kind === 'recurring') {
+        const preset = $('schedule-repeat').value;
+        if (preset === 'custom') {
+          repeatEvery = Number($('schedule-custom-every').value || 0);
+          repeatUnit = $('schedule-custom-unit').value;
+        } else {
+          repeatEvery = preset === 'quarter' ? 3 : 1;
+          repeatUnit = preset === 'quarter' ? 'month' : preset;
+        }
+      }
       let retries = Number($('task-retries').value);
       if ($('task-retries').value === 'custom') retries = Number($('task-retries-custom').value || 0);
       let duration = 0;
@@ -644,19 +647,22 @@
           ? Number($('task-call-custom').value || 0)
           : Number($('task-call-duration').value);
       }
+      const targetAction = action === 'sms' || action === 'call';
       return {
         name: $('task-name').value.trim(),
-        cron: $('task-cron').value.trim(),
-        action,
         enabled: $('task-enabled').checked,
-        device_id: $('task-device').value.trim(),
-        iccid: $('task-iccid').value.trim(),
+        schedule_kind: kind,
+        start_at: $('schedule-start').value,
+        repeat_every: repeatEvery,
+        repeat_unit: repeatUnit,
+        action,
+        device_id: targetAction ? $('task-device').value : '',
+        iccid: targetAction ? $('task-iccid').value : '',
         required_state: $('task-state').value,
         number: action === 'sms' ? $('task-sms-number').value.trim()
           : action === 'call' ? $('task-call-number').value.trim() : '',
         content: action === 'sms' ? $('task-sms-content').value : '',
         message: action === 'notify' ? $('task-message').value : '',
-        esim_id: action === 'notify' ? $('task-esim').value : '',
         duration_seconds: duration,
         retries,
       };
@@ -684,78 +690,36 @@
       }
     }
 
-    function openEsimDialog(esim) {
-      state.editingEsim = esim || null;
-      $('esim-dialog-title').textContent = esim ? '编辑 eSIM 档案' : '新建 eSIM 档案';
-      $('esim-name').value = esim?.name || '';
-      $('esim-iccid').value = esim?.iccid || '';
-      $('esim-eid').value = esim?.eid || '';
-      $('esim-device').value = esim?.device_id || '';
-      $('esim-lpa').value = '';
-      $('esim-lpa').placeholder = esim?.lpa_saved ? '已保存，留空不修改' : '';
-      $('esim-activated').value = esim?.activated_on || '';
-      $('esim-expires').value = esim?.expires_on || '';
-      $('esim-renews').value = esim?.renews_on || '';
-      $('esim-plan').value = esim?.plan_name || '';
-      $('esim-price').value = esim?.plan_price || '';
-      $('esim-renewal-days').value = esim?.renewal_days ?? 0;
-      $('esim-notes').value = esim?.notes || '';
-      $('esim-remind-enabled').checked = Boolean(esim?.remind_enabled);
-      $('esim-remind-daily').checked = Boolean(esim?.remind_daily_until_expiry);
-      $('esim-remind-days').value = esim?.remind_days_before ?? 3;
-      $('esim-remind-time').value = esim?.remind_time || '09:00';
-      $('esim-note').textContent = '';
-      $('esim-note').className = 'note';
-      $('esim-dialog').hidden = false;
-      state.modalOpen = true;
-    }
-
-    function closeEsimDialog() {
-      $('esim-dialog').hidden = true;
-      state.editingEsim = null;
-      state.modalOpen = !$('task-dialog').hidden;
-    }
-
-    function collectEsim() {
-      return {
-        name: $('esim-name').value.trim(),
-        iccid: $('esim-iccid').value.trim(),
-        eid: $('esim-eid').value.trim(),
-        device_id: $('esim-device').value.trim(),
-        lpa_code: $('esim-lpa').value.trim(),
-        activated_on: $('esim-activated').value,
-        expires_on: $('esim-expires').value,
-        renews_on: $('esim-renews').value,
-        plan_name: $('esim-plan').value.trim(),
-        plan_price: $('esim-price').value.trim(),
-        renewal_days: Number($('esim-renewal-days').value || 0),
-        notes: $('esim-notes').value.trim(),
-        remind_enabled: $('esim-remind-enabled').checked,
-        remind_days_before: Number($('esim-remind-days').value || 0),
-        remind_time: $('esim-remind-time').value || '09:00',
-        remind_daily_until_expiry: $('esim-remind-daily').checked,
-      };
-    }
-
-    async function saveEsim(event) {
-      event.preventDefault();
-      const note = $('esim-note');
-      note.textContent = '保存中…';
+    async function readCard() {
+      const deviceId = $('task-device').value;
+      const note = $('task-card-note');
+      if (!deviceId) {
+        setIccidPlaceholder('请先选择设备');
+        return;
+      }
+      const preferred = state.editingTask && state.editingTask.device_id === deviceId
+        ? state.editingTask.iccid
+        : '';
+      const button = $('task-read-card');
+      button.disabled = true;
+      note.textContent = '读取中…';
       note.className = 'note';
-      const esim = collectEsim();
       try {
-        if (state.editingEsim) {
-          await pluginFetch(`/api/esims/${encodeURIComponent(state.editingEsim.id)}`, {
-            method: 'PUT', body: JSON.stringify(esim),
-          });
-        } else {
-          await pluginFetch('/api/esims', { method: 'POST', body: JSON.stringify(esim) });
-        }
-        closeEsimDialog();
-        await loadEsims();
+        const data = await pluginFetch(`/api/card-info?device_id=${encodeURIComponent(deviceId)}`);
+        const card = data.card || {};
+        state.cardFor = deviceId;
+        populateCardOptions(card, preferred);
+        const kinds = card.kind === 'psim'
+          ? '实体卡'
+          : `eUICC · ${(card.profiles || []).length} 张`;
+        note.textContent = card.stale ? `${kinds} · 缓存` : kinds;
       } catch (error) {
-        note.textContent = error.message || '保存失败';
+        state.cardFor = '';
+        setIccidPlaceholder('读取失败');
+        note.textContent = error.message || '读取失败';
         note.className = 'note err';
+      } finally {
+        button.disabled = false;
       }
     }
 
@@ -787,26 +751,15 @@
       }
     }
 
-    async function deleteEsim(id) {
-      if (!confirm('删除这个 eSIM 档案？')) return;
-      try {
-        await pluginFetch(`/api/esims/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        await loadEsims();
-      } catch (error) {
-        alert(error.message || '删除失败');
-      }
-    }
-
     function switchTab(name) {
       document.querySelectorAll('.tab').forEach(button => {
         button.classList.toggle('active', button.dataset.tab === name);
       });
-      for (const panel of ['tasks', 'esims', 'settings', 'logs']) {
+      for (const panel of ['tasks', 'settings', 'logs']) {
         $(`panel-${panel}`).hidden = panel !== name;
       }
       if (name === 'logs') void loadLogs();
       if (name === 'settings') void loadSettings();
-      if (name === 'esims') void loadEsims();
       if (name === 'tasks') void loadTasks();
     }
 
@@ -816,9 +769,18 @@
     $('task-add').addEventListener('click', () => openTaskDialog(null));
     $('task-cancel').addEventListener('click', closeTaskDialog);
     $('task-form').addEventListener('submit', saveTask);
-    $('task-action').addEventListener('change', toggleTaskFields);
-    $('task-call-duration').addEventListener('change', toggleTaskFields);
-    $('task-retries').addEventListener('change', toggleRetriesCustom);
+    $('task-action').addEventListener('change', syncActionFields);
+    $('schedule-kind').addEventListener('change', syncScheduleFields);
+    $('schedule-repeat').addEventListener('change', syncScheduleFields);
+    $('task-call-duration').addEventListener('change', syncActionFields);
+    $('task-retries').addEventListener('change', syncRetriesCustom);
+    $('task-read-card').addEventListener('click', () => void readCard());
+    $('task-device').addEventListener('change', () => {
+      state.cardFor = '';
+      $('task-card-note').textContent = '';
+      $('task-card-note').className = 'note';
+      setIccidPlaceholder('请读取卡片');
+    });
     $('task-dialog').addEventListener('click', event => {
       if (event.target.id === 'task-dialog') closeTaskDialog();
     });
@@ -831,21 +793,6 @@
       if (action === 'edit') openTaskDialog(state.tasks.find(task => task.id === id));
       if (action === 'toggle') void toggleTask(id);
       if (action === 'delete') void deleteTask(id);
-    });
-
-    $('esim-add').addEventListener('click', () => openEsimDialog(null));
-    $('esim-cancel').addEventListener('click', closeEsimDialog);
-    $('esim-form').addEventListener('submit', saveEsim);
-    $('esim-dialog').addEventListener('click', event => {
-      if (event.target.id === 'esim-dialog') closeEsimDialog();
-    });
-    $('esims-list').addEventListener('click', event => {
-      const button = event.target.closest('button[data-esim-action]');
-      if (!button) return;
-      const id = button.dataset.id;
-      const action = button.dataset.esimAction;
-      if (action === 'edit') openEsimDialog(state.esims.find(esim => esim.id === id));
-      if (action === 'delete') void deleteEsim(id);
     });
 
     $('save-settings').addEventListener('click', async () => {
@@ -886,7 +833,6 @@
       } catch (_) {}
       try { await loadSettings(); } catch (_) {}
       try { await loadCatalog(); } catch (_) {}
-      try { await loadEsims(); } catch (_) {}
       try { await loadTasks(); } catch (error) {
         $('tasks-list').innerHTML = `<div class="empty">${esc(error.message || '加载失败')}</div>`;
       }

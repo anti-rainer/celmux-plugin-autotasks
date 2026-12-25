@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Reading an eUICC inventory can take longer than an ordinary status call.
+const DEVICE_CARD_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Line {
@@ -84,6 +86,16 @@ impl Client {
     }
 
     fn request(&self, method: &str, action: &str, body: Option<Value>) -> Result<Value, Error> {
+        self.request_with_timeout(method, action, body, REQUEST_TIMEOUT)
+    }
+
+    fn request_with_timeout(
+        &self,
+        method: &str,
+        action: &str,
+        body: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
         let url = format!("{}/api/plugin-api/{}/{}", self.base, self.plugin_id, action);
         let parsed = split_url(&url)?;
         let payload = body
@@ -100,8 +112,8 @@ impl Client {
         );
         let mut stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
             .map_err(|error| Error::Transport(error.to_string()))?;
-        let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
         stream
             .write_all(head.as_bytes())
             .and_then(|()| stream.write_all(&payload))
@@ -142,6 +154,15 @@ impl Client {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default())
+    }
+
+    pub fn device_card(&self, device_id: &str) -> Result<Value, Error> {
+        self.request_with_timeout(
+            "POST",
+            "device-card",
+            Some(json!({"device_id": device_id})),
+            DEVICE_CARD_TIMEOUT,
+        )
     }
 
     pub fn set_config(&self, values: &BTreeMap<String, String>) -> Result<Value, Error> {
