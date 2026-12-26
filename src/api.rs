@@ -15,7 +15,7 @@ use crate::config::parse_prepare_timeout;
 use crate::engine::spawn_task;
 use crate::http::{Request, Response};
 use crate::schedule::{RepeatUnit, ScheduleKind, ScheduleSpec};
-use crate::store::{Task, new_id, validate_task};
+use crate::store::{Task, canonical_eid, new_id, validate_task};
 
 pub fn handle(app: &Arc<App>, request: Request) -> Response {
     if request.method == "GET"
@@ -346,6 +346,7 @@ fn normalize_task(mut task: Task) -> Task {
     task.action = task.action.trim().to_ascii_lowercase();
     task.device_id = task.device_id.trim().to_owned();
     task.iccid = task.iccid.trim().to_owned();
+    task.eid = canonical_eid(&task.eid);
     task.required_state = task.required_state.trim().to_ascii_lowercase();
     task.number = task.number.trim().to_owned();
     task.content = task.content.trim().to_owned();
@@ -354,6 +355,7 @@ fn normalize_task(mut task: Task) -> Task {
         "notify" => {
             task.device_id.clear();
             task.iccid.clear();
+            task.eid.clear();
             task.required_state.clear();
             task.number.clear();
             task.content.clear();
@@ -362,6 +364,7 @@ fn normalize_task(mut task: Task) -> Task {
         "restart" => {
             task.device_id.clear();
             task.iccid.clear();
+            task.eid.clear();
             task.required_state.clear();
             task.number.clear();
             task.content.clear();
@@ -663,6 +666,7 @@ mod tests {
         assert!(task.delete_after_run);
         assert!(task.device_id.is_empty());
         assert!(task.iccid.is_empty());
+        assert!(task.eid.is_empty());
         assert!(task.required_state.is_empty());
         assert_eq!(task.message, "早安");
     }
@@ -679,8 +683,13 @@ mod tests {
             max_runs: 12,
             missed_policy: String::new(),
             delete_after_run: true,
-            action: "notify".to_owned(),
-            message: "早安".to_owned(),
+            action: "sms".to_owned(),
+            device_id: " 读卡器1 ".to_owned(),
+            iccid: " 89012803332734859809 ".to_owned(),
+            eid: " 8904903200400888260000123456789A ".to_owned(),
+            required_state: " VOWIFI ".to_owned(),
+            number: " +447700900001 ".to_owned(),
+            content: " 短信 ".to_owned(),
             ..Task::default()
         });
         assert_eq!(task.start_at, "2099-01-01T09:00");
@@ -690,5 +699,7 @@ mod tests {
         assert_eq!(task.max_runs, 12);
         assert_eq!(task.missed_policy, "skip");
         assert!(!task.delete_after_run);
+        assert_eq!(task.eid, "8904903200400888260000123456789a");
+        assert_eq!(task.required_state, "vowifi");
     }
 }

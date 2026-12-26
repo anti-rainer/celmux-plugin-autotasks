@@ -57,6 +57,10 @@ pub struct Task {
     pub device_id: String,
     #[serde(default)]
     pub iccid: String,
+    /// EID of the eUICC that held `iccid` when the task was saved; empty for
+    /// an ordinary SIM. A replaced eUICC makes the task permanently invalid.
+    #[serde(default)]
+    pub eid: String,
     #[serde(default)]
     pub required_state: String,
     #[serde(default)]
@@ -128,6 +132,15 @@ pub fn same_iccid(left: &str, right: &str) -> bool {
     !left.is_empty() && left == right
 }
 
+pub fn canonical_eid(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
+}
+
+pub fn valid_eid(value: &str) -> bool {
+    let canonical = canonical_eid(value);
+    canonical.len() == 32 && canonical.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub fn validate_task(task: &Task, now: DateTime<Local>) -> Result<(), String> {
     if task.name.trim().is_empty() {
         return Err("任务名称不能为空".to_owned());
@@ -168,9 +181,15 @@ pub fn validate_task(task: &Task, now: DateTime<Local>) -> Result<(), String> {
     if canonical.is_empty() {
         return Err("目标 eSIM ICCID 不能为空".to_owned());
     }
-    if !(18..=22).contains(&canonical.len()) || !canonical.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    let valid_iccid = (18..=22).contains(&canonical.len())
+        && canonical
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'A'..=b'E').contains(&byte));
+    if !valid_iccid {
         return Err("目标 eSIM ICCID 无效".to_owned());
+    }
+    if !task.eid.trim().is_empty() && !valid_eid(&task.eid) {
+        return Err("目标 eUICC EID 无效".to_owned());
     }
     if !STATES.contains(&task.required_state.as_str()) {
         return Err("目标状态必须是 vowifi、volte 或 station".to_owned());
@@ -485,8 +504,14 @@ mod tests {
         value.missed_policy = "skip".to_owned();
         value.max_runs = 10_001;
         assert!(validate_task(&value, now()).is_err());
+        value.max_runs = 3;
         value.iccid = "8904".to_owned();
         assert!(validate_task(&value, now()).is_err());
+        value.iccid = "89012803332734859809".to_owned();
+        value.eid = "zz".to_owned();
+        assert!(validate_task(&value, now()).is_err());
+        value.eid = "89049032004008882600001234567890".to_owned();
+        assert!(validate_task(&value, now()).is_ok());
     }
 
     #[test]

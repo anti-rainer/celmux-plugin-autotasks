@@ -15,6 +15,10 @@ Scheduled automation for the SIM cards and lines Celmux manages.
 - Prepare a target card before an SMS or call: switch to the chosen eSIM when
   needed, leave 1-card N-standby when required, and bring the line up as VoWiFi,
   VoLTE or cellular.
+- Before an SMS or call starts, verify the target card is still the one the
+  task was saved for: an eUICC must have the same EID and still list the target
+  Profile; an ordinary SIM must still carry the same ICCID. A replaced card
+  fails immediately without retrying and without touching the line.
 - Read a device's card from the task form: an ordinary SIM offers its ICCID, an
   eUICC offers its Profile list.
 - Send SMS, place a silent call for a chosen duration, send a notification

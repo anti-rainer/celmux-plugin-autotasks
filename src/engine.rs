@@ -200,6 +200,124 @@ fn retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(seconds)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum RunFailure {
+    Transient(String),
+    Permanent(String),
+}
+
+impl RunFailure {
+    fn message(&self) -> &str {
+        match self {
+            Self::Transient(message) | Self::Permanent(message) => message,
+        }
+    }
+
+    fn retryable(&self) -> bool {
+        matches!(self, Self::Transient(_))
+    }
+}
+
+fn run_attempt(app: &App, task: &Task) -> Result<String, RunFailure> {
+    if task.requires_target() {
+        verify_target_card(app, task)?;
+    }
+    execute_once(app, task).map_err(RunFailure::Transient)
+}
+
+fn verify_target_card(app: &App, task: &Task) -> Result<(), RunFailure> {
+    let card = app
+        .client
+        .device_card(task.device_id.trim())
+        .map_err(|error| RunFailure::Transient(format!("读取目标卡片失败: {error}")))?;
+    check_card_identity(task.eid.trim(), task.iccid.trim(), &card)
+}
+
+fn check_card_identity(
+    expected_eid: &str,
+    target_iccid: &str,
+    card: &Value,
+) -> Result<(), RunFailure> {
+    if card.get("stale").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(RunFailure::Transient(
+            "卡片信息已过期，无法确认目标卡片".to_owned(),
+        ));
+    }
+    let euicc = card.get("kind").and_then(Value::as_str) == Some("euicc")
+        || card.get("euicc").and_then(Value::as_bool).unwrap_or(false);
+    let plain_sim = card.get("kind").and_then(Value::as_str) == Some("psim")
+        || card.get("euicc").and_then(Value::as_bool) == Some(false);
+    if euicc {
+        let current_eid = card.get("eid").and_then(Value::as_str).unwrap_or("").trim();
+        if current_eid.is_empty() {
+            return Err(RunFailure::Transient(
+                "无法读取当前 eUICC 的 EID".to_owned(),
+            ));
+        }
+        if expected_eid.is_empty() {
+            return Err(RunFailure::Permanent(
+                "任务缺少目标 eUICC EID，请编辑并重新读取卡片".to_owned(),
+            ));
+        }
+        if !current_eid.eq_ignore_ascii_case(expected_eid) {
+            return Err(RunFailure::Permanent(
+                "目标 eUICC 已更换（EID 不一致）".to_owned(),
+            ));
+        }
+        let mut profile_found =
+            card.get("profiles")
+                .and_then(Value::as_array)
+                .is_some_and(|profiles| {
+                    profiles.iter().any(|profile| {
+                        profile
+                            .get("iccid")
+                            .and_then(Value::as_str)
+                            .is_some_and(|iccid| same_iccid(iccid, target_iccid))
+                    })
+                });
+        if !profile_found {
+            profile_found = ["iccid", "active_iccid"].iter().any(|key| {
+                card.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|iccid| same_iccid(iccid, target_iccid))
+            });
+        }
+        if !profile_found {
+            return Err(RunFailure::Permanent(
+                "目标 eSIM 不在当前 eUICC 上".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
+    if !plain_sim {
+        return Err(RunFailure::Transient("无法确认目标卡片类型".to_owned()));
+    }
+    if !expected_eid.is_empty() {
+        return Err(RunFailure::Permanent(
+            "目标卡片已更换（原为 eUICC）".to_owned(),
+        ));
+    }
+    let current_iccid = card
+        .get("iccid")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            card.get("active_iccid")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or("");
+    if current_iccid.is_empty() {
+        return Err(RunFailure::Transient("无法读取当前实体卡 ICCID".to_owned()));
+    }
+    if !same_iccid(current_iccid, target_iccid) {
+        return Err(RunFailure::Permanent(
+            "目标实体卡已更换（ICCID 不一致）".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn execute_task_run(app: Arc<App>, task_id: &str, trigger: RunTrigger) {
     let Some(task) = app
         .tasks_snapshot()
@@ -232,17 +350,22 @@ fn execute_task_run(app: Arc<App>, task_id: &str, trigger: RunTrigger) {
     let mut success_message = None;
     for attempt in 1..=total_attempts {
         attempts = attempt;
-        match execute_once(&app, &task) {
+        match run_attempt(&app, &task) {
             Ok(message) => {
                 success_message = Some(message);
                 break;
             }
-            Err(error) => {
+            Err(failure) => {
+                let retryable = failure.retryable();
+                let error = failure.message().to_owned();
                 crate::logging::warn(format!(
-                    "任务失败 id={} action={} attempt={attempt}/{total_attempts}: {error}",
+                    "任务失败 id={} action={} attempt={attempt}/{total_attempts} retryable={retryable}: {error}",
                     task.id, task.action
                 ));
                 last_error = error;
+                if !retryable {
+                    break;
+                }
                 if attempt < total_attempts {
                     let wait = retry_delay(attempt);
                     crate::logging::info(format!(
@@ -957,5 +1080,56 @@ mod tests {
         assert_eq!(retry_delay(5), Duration::from_secs(48));
         assert_eq!(retry_delay(6), Duration::from_secs(60));
         assert_eq!(retry_delay(20), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn target_card_must_match_eid_iccid_and_profile() {
+        const EID: &str = "89049032004008882600001234567890";
+        const ICCID: &str = "89012803332734859809";
+        let euicc = json!({
+            "kind": "euicc",
+            "eid": EID,
+            "iccid": "89012803332734859800",
+            "stale": false,
+            "profiles": [{"iccid": ICCID, "name": "Target"}],
+        });
+        assert_eq!(check_card_identity(EID, ICCID, &euicc), Ok(()));
+        assert_eq!(
+            check_card_identity(&EID.to_ascii_uppercase(), ICCID, &euicc),
+            Ok(())
+        );
+
+        let replaced_eid = "89049032004008882600001234567891";
+        let failure = check_card_identity(replaced_eid, ICCID, &euicc).unwrap_err();
+        assert!(matches!(failure, RunFailure::Permanent(_)));
+        assert!(failure.message().contains("EID"));
+
+        let failure = check_card_identity("", ICCID, &euicc).unwrap_err();
+        assert!(matches!(failure, RunFailure::Permanent(_)));
+        assert!(failure.message().contains("缺少目标 eUICC EID"));
+
+        let gone = check_card_identity(EID, "89012803332734859999", &euicc).unwrap_err();
+        assert!(matches!(gone, RunFailure::Permanent(_)));
+        assert!(gone.message().contains("不在当前 eUICC"));
+
+        let stale = json!({
+            "kind": "euicc",
+            "eid": replaced_eid,
+            "stale": true,
+            "profiles": [],
+        });
+        let failure = check_card_identity(EID, ICCID, &stale).unwrap_err();
+        assert!(matches!(failure, RunFailure::Transient(_)));
+
+        let plain = json!({"kind": "psim", "eid": "", "iccid": ICCID, "stale": false});
+        assert_eq!(check_card_identity("", ICCID, &plain), Ok(()));
+        let changed = check_card_identity("", "89012803332734859999", &plain).unwrap_err();
+        assert!(matches!(changed, RunFailure::Permanent(_)));
+        assert!(changed.message().contains("实体卡"));
+
+        let replaced_by_plain = check_card_identity(EID, ICCID, &plain).unwrap_err();
+        assert!(matches!(replaced_by_plain, RunFailure::Permanent(_)));
+        let plain_replaced_by_euicc = check_card_identity("", ICCID, &euicc).unwrap_err();
+        assert!(matches!(plain_replaced_by_euicc, RunFailure::Permanent(_)));
     }
 }
