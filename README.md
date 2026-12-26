@@ -38,6 +38,9 @@ Celmux plugin center ──page/config──> celmux-plugin-autotasks ──plug
 - A Celmux installation whose plugin center grants `lines_read`,
   `devices_read`, `calls_control`, `sms_send`, `lines_control`,
   `system_control` and `notify` to plugins.
+- Release builds cover Linux `aarch64` and `x86_64` (static musl) and Windows
+  `x86_64` (`win_amd64` zip); Celmux's plugin catalog picks the asset matching
+  its own platform.
 - For notifications, notification channels configured in Celmux.
 
 ## Setup
