@@ -1156,11 +1156,15 @@
       select.value = '';
     }
 
+    function cardIsPlain(card) {
+      return card.kind === 'psim' || card.euicc === false;
+    }
+
     function populateCardOptions(card, preferred) {
       const select = $('task-iccid');
       const options = [];
-      if (card.kind === 'psim') {
-        const iccid = String(card.iccid || '').trim();
+      if (cardIsPlain(card)) {
+        const iccid = String(card.iccid || card.active_iccid || '').trim();
         if (iccid) options.push({ value: iccid, label: iccid });
       } else {
         for (const profile of card.profiles || []) {
@@ -1504,14 +1508,15 @@
           body: JSON.stringify({ device_id: deviceId }),
         });
         const card = data.card || {};
-        const eid = String(card.eid || '').trim();
-        if (card.kind === 'euicc' && !eid) {
+        const plain = cardIsPlain(card);
+        const eid = plain ? '' : String(card.eid || '').trim();
+        if (!plain && !eid) {
           throw new Error('读取当前 EID 失败');
         }
         state.cardFor = deviceId;
         state.cardEid = eid;
         populateCardOptions(card, preferred);
-        const kinds = card.kind === 'psim'
+        const kinds = plain
           ? '实体卡'
           : `eUICC · ${(card.profiles || []).length} 张`;
         note.textContent = card.stale ? `${kinds} · 缓存` : kinds;
